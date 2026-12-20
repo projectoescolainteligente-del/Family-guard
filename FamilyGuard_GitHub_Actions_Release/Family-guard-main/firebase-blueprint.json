@@ -1,0 +1,424 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Perfil do utilizador autenticado (pai/encarregado ou filho).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "UID do utilizador Firebase Auth." },
+        "displayName": { "type": "string", "description": "Nome apresentado." },
+        "email": { "type": "string", "description": "E-mail da conta Google do utilizador." },
+        "role": { "type": "string", "enum": ["PARENT", "CHILD"], "description": "Função do dispositivo." },
+        "biometricEnabled": { "type": "boolean", "description": "Se o bloqueio biométrico está activo no painel parental." },
+        "photoUrl": { "type": "string", "description": "URL opcional da foto de perfil." },
+        "linkedFamilyOwnerUid": { "type": "string", "description": "UID do proprietário da família partilhada à qual este encarregado aderiu." },
+        "linkedFamilyLabel": { "type": "string", "description": "Nome da família partilhada vinculada." },
+        "accountStatus": { "type": "string", "enum": ["TRIAL", "ACTIVE", "SUSPENDED"], "description": "Estado da conta gerido pelo administrador (5 dias grátis, activa ou suspensa)." },
+        "trialStartedAtMs": { "type": "integer", "description": "Epoch ms de início do teste grátis de 5 dias." },
+        "trialEndsAtMs": { "type": "integer", "description": "Epoch ms de fim do teste grátis (exactamente +5 dias)." },
+        "trialDeviceHash": { "type": "string", "description": "Hash SHA-256 (64 hex) do dispositivo que registou o teste grátis de 5 dias." },
+        "activatedByAdmin": { "type": "boolean", "description": "Se a conta foi activada manualmente pelo administrador." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Data de criação (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Data de actualização (FieldValue.serverTimestamp())." }
+      },
+      "required": ["userId", "displayName", "role", "accountStatus", "trialStartedAtMs", "trialEndsAtMs", "trialDeviceHash", "createdAt", "updatedAt"]
+    },
+    "ChildProfile": {
+      "title": "ChildProfile",
+      "description": "Perfil de um filho acompanhado pela conta parental.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "UID do pai/encarregado proprietário." },
+        "name": { "type": "string", "description": "Nome do filho." },
+        "age": { "type": "integer", "description": "Idade do filho." },
+        "deviceModel": { "type": "string", "description": "Modelo do telemóvel." },
+        "online": { "type": "boolean", "description": "Estado online/offline do dispositivo." },
+        "batteryPercent": { "type": "integer", "description": "Percentagem da bateria (0-100)." },
+        "charging": { "type": "boolean", "description": "Se o telemóvel está a carregar." },
+        "lastSyncMs": { "type": "integer", "description": "Epoch ms da última sincronização." },
+        "dailyScreenTimeMinutes": { "type": "integer", "description": "Minutos de ecrã utilizados hoje." },
+        "dailyLimitMinutes": { "type": "integer", "description": "Limite diário de utilização em minutos." },
+        "studySchedule": { "type": "string", "description": "Horário de estudo configurado (ex: 15:00 - 18:00)." },
+        "bedtimeSchedule": { "type": "string", "description": "Horário de descanso configurado (ex: 21:30 - 07:00)." },
+        "sharingNotifications": { "type": "boolean", "description": "Autorização para partilha de notificações não sensíveis." },
+        "sharingLocation": { "type": "boolean", "description": "Autorização para partilha de localização GPS." },
+        "sharingAppUsage": { "type": "boolean", "description": "Autorização para partilha do tempo de utilização." },
+        "linkedDeviceUid": { "type": "string", "description": "UID opcional do dispositivo filho vinculado." },
+        "lastLatitude": { "type": "number", "description": "Última latitude autorizada." },
+        "lastLongitude": { "type": "number", "description": "Última longitude autorizada." },
+        "lastLocationLabel": { "type": "string", "description": "Descrição da última localização." },
+        "lastLocationTimeMs": { "type": "integer", "description": "Epoch ms da última localização." },
+        "parentUnlockHash": { "type": "string", "description": "Hash SHA-256 com salt da senha definida pelo encarregado para desbloquear o painel no telemóvel do filho." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "FieldValue.serverTimestamp()" }
+      },
+      "required": ["userId", "name", "deviceModel", "batteryPercent", "dailyLimitMinutes", "createdAt", "updatedAt"]
+    },
+    "PairingCode": {
+      "title": "PairingCode",
+      "description": "Código temporário de emparelhamento entre telemóvel do pai e do filho.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "description": "UID do pai que gerou o código." },
+        "childId": { "type": "string", "description": "ID do perfil de filho associado." },
+        "childName": { "type": "string", "description": "Nome do filho." },
+        "familyLabel": { "type": "string", "description": "Nome da família." },
+        "expiresAtMs": { "type": "integer", "description": "Epoch ms de expiração." },
+        "used": { "type": "boolean", "description": "Se o código já foi utilizado." },
+        "claimedByUid": { "type": "string", "description": "UID do dispositivo filho que utilizou o código." },
+        "childDeviceModel": { "type": "string", "description": "Modelo do telemóvel filho." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "FieldValue.serverTimestamp()" }
+      },
+      "required": ["ownerId", "childId", "childName", "expiresAtMs", "used", "createdAt", "updatedAt"]
+    },
+    "LinkedDevice": {
+      "title": "LinkedDevice",
+      "description": "Dispositivo filho explicitamente aprovado para enviar telemetria e alertas SOS.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "deviceUid": { "type": "string" },
+        "childId": { "type": "string" },
+        "childName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "deviceUid", "childId", "childName", "createdAt"]
+    },
+    "SharedNotification": {
+      "title": "SharedNotification",
+      "description": "Notificação não sensível voluntariamente partilhada mediante autorização explícita.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "childId": { "type": "string" },
+        "appName": { "type": "string" },
+        "packageName": { "type": "string" },
+        "category": { "type": "string", "enum": ["SOCIAL", "MESSAGE", "SYSTEM", "SAFETY", "EDUCATION", "OTHER"] },
+        "contentPreview": { "type": "string" },
+        "sensitiveFiltered": { "type": "boolean" },
+        "timestampMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "childId", "appName", "category", "contentPreview", "sensitiveFiltered", "timestampMs", "createdAt"]
+    },
+    "CallLogRecord": {
+      "title": "CallLogRecord",
+      "description": "Registo de chamada telefónica sincronizado com permissão READ_CALL_LOG (número, tipo e duração).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "childId": { "type": "string" },
+        "phoneNumber": { "type": "string" },
+        "contactName": { "type": "string" },
+        "callType": { "type": "string", "enum": ["INCOMING", "OUTGOING", "MISSED", "REJECTED", "OTHER"] },
+        "durationSeconds": { "type": "integer" },
+        "timestampMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "childId", "phoneNumber", "callType", "durationSeconds", "timestampMs", "createdAt"]
+    },
+    "SafeZone": {
+      "title": "SafeZone",
+      "description": "Zona segura (Casa, Escola ou personalizada) para alertas de entrada/saída.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "childId": { "type": "string" },
+        "name": { "type": "string" },
+        "zoneType": { "type": "string", "enum": ["HOME", "SCHOOL", "OTHER"] },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "radiusMeters": { "type": "integer" },
+        "alertOnEnter": { "type": "boolean" },
+        "alertOnExit": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "childId", "name", "zoneType", "latitude", "longitude", "radiusMeters", "createdAt", "updatedAt"]
+    },
+    "LocationPoint": {
+      "title": "LocationPoint",
+      "description": "Registo de localização GPS autorizado.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "childId": { "type": "string" },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "accuracyMeters": { "type": "number" },
+        "label": { "type": "string" },
+        "zoneEvent": { "type": "string" },
+        "recordedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "childId", "latitude", "longitude", "recordedAtMs", "createdAt"]
+    },
+    "AppUsageRecord": {
+      "title": "AppUsageRecord",
+      "description": "Tempo de utilização e regras de uma aplicação no telemóvel do filho.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "childId": { "type": "string" },
+        "appName": { "type": "string" },
+        "packageName": { "type": "string" },
+        "category": { "type": "string", "enum": ["SOCIAL", "VIDEO", "GAMES", "EDUCATION", "COMMUNICATION", "UTILITIES", "OTHER"] },
+        "minutesToday": { "type": "integer" },
+        "weeklyMinutes": { "type": "integer" },
+        "dailyLimitMinutes": { "type": "integer" },
+        "blockedDuringStudy": { "type": "boolean" },
+        "blockedDuringRest": { "type": "boolean" },
+        "newlyInstalled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "childId", "appName", "category", "minutesToday", "dailyLimitMinutes", "createdAt", "updatedAt"]
+    },
+    "AlertEvent": {
+      "title": "AlertEvent",
+      "description": "Alerta automático ou pedido de emergência SOS.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "childId": { "type": "string" },
+        "childName": { "type": "string" },
+        "alertType": { "type": "string", "enum": ["SOS", "LOW_BATTERY", "OFFLINE", "GEOFENCE_ENTER", "GEOFENCE_EXIT", "SCREEN_LIMIT", "NEW_APP", "SYNC_PAUSED", "PERMISSION_CHANGED"] },
+        "severity": { "type": "string", "enum": ["INFO", "WARNING", "CRITICAL"] },
+        "title": { "type": "string" },
+        "message": { "type": "string" },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "batteryPercent": { "type": "integer" },
+        "acknowledged": { "type": "boolean" },
+        "createdAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "childId", "childName", "alertType", "severity", "title", "message", "acknowledged", "createdAtMs", "createdAt"]
+    },
+    "AlertPreference": {
+      "title": "AlertPreference",
+      "description": "Configuração individual por tipo de alerta.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "alertType": { "type": "string" },
+        "enabled": { "type": "boolean" },
+        "thresholdValue": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "alertType", "enabled", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Registo transparente de acessos parentais e alterações de regras.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "actorUid": { "type": "string" },
+        "actorName": { "type": "string" },
+        "action": { "type": "string" },
+        "details": { "type": "string" },
+        "targetChildId": { "type": "string" },
+        "timestampMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "actorUid", "actorName", "action", "details", "timestampMs", "createdAt"]
+    },
+    "AiInsight": {
+      "title": "AiInsight",
+      "description": "Relatório ou recomendação gerada pelo assistente parental inteligente.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "childId": { "type": "string" },
+        "reportType": { "type": "string", "enum": ["DAILY", "WEEKLY", "SAFETY", "LIMITS"] },
+        "summary": { "type": "string" },
+        "riskLevel": { "type": "string", "enum": ["LOW", "MODERATE", "HIGH"] },
+        "cyberbullyingNote": { "type": "string" },
+        "recommendations": { "type": "array" },
+        "generatedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "childId", "reportType", "summary", "riskLevel", "recommendations", "generatedAtMs", "createdAt"]
+    },
+    "GuardianMember": {
+      "title": "GuardianMember",
+      "description": "Encarregado de educação autorizado na gestão familiar partilhada.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "email": { "type": "string" },
+        "roleLabel": { "type": "string" },
+        "permissionsSummary": { "type": "string" },
+        "guardianUid": { "type": "string", "description": "UID da conta Google do co-encarregado." },
+        "inviteCode": { "type": "string", "description": "Código de convite de utilização única usado para aderir." },
+        "status": { "type": "string", "enum": ["ACTIVE", "REGISTERED"], "description": "Estado de acesso real à família." },
+        "addedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "displayName", "email", "roleLabel", "addedAtMs", "createdAt"]
+    },
+    "GuardianInvite": {
+      "title": "GuardianInvite",
+      "description": "Convite temporário de utilização única para adicionar outro encarregado com a sua própria conta Google.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "familyLabel": { "type": "string" },
+        "roleLabel": { "type": "string" },
+        "invitedEmail": { "type": "string" },
+        "expiresAtMs": { "type": "integer" },
+        "used": { "type": "boolean" },
+        "claimedByUid": { "type": "string" },
+        "claimedByName": { "type": "string" },
+        "claimedByEmail": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "familyLabel", "roleLabel", "expiresAtMs", "used", "createdAt", "updatedAt"]
+    },
+    "BillingSubscription": {
+      "title": "BillingSubscription",
+      "description": "Subscrição individual paga (200 MZN / 30 dias) por conta de encarregado, gerida exclusivamente pelo UID técnico de facturação e separada do teste grátis de 5 dias e da activação manual pelo administrador.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "UID Firebase Auth da conta cliente (igual ao ID do documento)." },
+        "planId": { "type": "string", "enum": ["individual_200mzn_30d"], "description": "Identificador fixo do plano individual." },
+        "amountMzn": { "type": "integer", "enum": [200], "description": "Valor fixo da subscrição em Meticais (200 MZN)." },
+        "currency": { "type": "string", "enum": ["MZN"], "description": "Moeda fixa." },
+        "durationDays": { "type": "integer", "enum": [30], "description": "Duração fixa do ciclo em dias (30 dias)." },
+        "status": { "type": "string", "enum": ["PENDING", "ACTIVE", "EXPIRED", "CANCELLED"], "description": "Estado da subscrição paga (independente de users/{userId}.accountStatus)." },
+        "currentPeriodStartMs": { "type": "integer", "description": "Epoch ms de início do ciclo pago actual." },
+        "paidUntilMs": { "type": "integer", "description": "Epoch ms de fim da validade paga actual." },
+        "lastOrderId": { "type": "string", "description": "ID opcional do último pedido em billingOrders." },
+        "paymentMethod": { "type": "string", "enum": ["NONE", "MPESA", "EMOLA", "MKESH", "BANK", "OTHER"], "description": "Canal de pagamento previsto (sem cobrança activa neste módulo)." },
+        "notes": { "type": "string", "description": "Notas técnicas internas (máx. 240 caracteres)." },
+        "cancelledAtMs": { "type": "integer", "description": "Epoch ms opcional de cancelamento." },
+        "updatedByUid": { "type": "string", "enum": ["ts8JSeZT1XTvpFOHR6AO1snq3BC3"], "description": "UID técnico autorizado para actualizações de facturação." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Timestamp de criação (imutável, <= request.time)." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Timestamp de actualização (<= request.time)." }
+      },
+      "required": [
+        "userId", "planId", "amountMzn", "currency", "durationDays", "status",
+        "currentPeriodStartMs", "paidUntilMs", "updatedByUid", "createdAt", "updatedAt"
+      ]
+    },
+    "BillingOrder": {
+      "title": "BillingOrder",
+      "description": "Registo de pedido/pagamento individual de 200 MZN por 30 dias. Imutável após estado terminal (PAID só pode transitar para REFUNDED; FAILED/CANCELLED/REFUNDED são terminais).",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "description": "ID único do pedido (igual ao ID do documento)." },
+        "userId": { "type": "string", "description": "UID Firebase Auth da conta cliente proprietária do pedido." },
+        "planId": { "type": "string", "enum": ["individual_200mzn_30d"], "description": "Identificador fixo do plano individual." },
+        "amountMzn": { "type": "integer", "enum": [200], "description": "Valor fixo do pedido em Meticais (200 MZN)." },
+        "currency": { "type": "string", "enum": ["MZN"], "description": "Moeda fixa." },
+        "durationDays": { "type": "integer", "enum": [30], "description": "Duração fixa adquirida em dias (30 dias)." },
+        "status": { "type": "string", "enum": ["PENDING", "PAID", "FAILED", "CANCELLED", "REFUNDED"], "description": "Estado do pedido/pagamento." },
+        "provider": { "type": "string", "enum": ["NONE", "MPESA", "EMOLA", "MKESH", "BANK", "OTHER"], "description": "Canal/provedor de pagamento previsto." },
+        "externalReference": { "type": "string", "description": "Referência externa opcional do recibo/transacção (sem segredos)." },
+        "paidAtMs": { "type": "integer", "description": "Epoch ms opcional de confirmação do pagamento." },
+        "periodStartMs": { "type": "integer", "description": "Epoch ms opcional de início do período coberto." },
+        "periodEndMs": { "type": "integer", "description": "Epoch ms opcional de fim do período coberto (periodStartMs + 30 dias)." },
+        "failureReason": { "type": "string", "description": "Motivo opcional de falha ou cancelamento (máx. 240 caracteres)." },
+        "createdByUid": { "type": "string", "enum": ["ts8JSeZT1XTvpFOHR6AO1snq3BC3"], "description": "UID técnico autorizado para criação de pedidos." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Timestamp de criação (imutável, <= request.time)." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Timestamp de actualização (<= request.time)." }
+      },
+      "required": [
+        "orderId", "userId", "planId", "amountMzn", "currency", "durationDays",
+        "status", "provider", "createdByUid", "createdAt", "updatedAt"
+      ]
+    },
+    "DeviceTrial": {
+      "title": "DeviceTrial",
+      "description": "Registo imutável por dispositivo (hash SHA-256 do ANDROID_ID) para impedir reinício do teste grátis de 5 dias ao terminar sessão, limpar dados ou usar novo e-mail.",
+      "type": "object",
+      "properties": {
+        "deviceHash": { "type": "string", "description": "Hash SHA-256 (64 hex minúsculos)." },
+        "firstUserId": { "type": "string", "description": "UID da primeira conta que reclamou o teste neste dispositivo." },
+        "trialStartedAtMs": { "type": "integer", "description": "Epoch ms de início do teste grátis original do dispositivo." },
+        "trialEndsAtMs": { "type": "integer", "description": "Epoch ms de término do teste grátis original do dispositivo." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "FieldValue.serverTimestamp()" }
+      },
+      "required": ["deviceHash", "firstUserId", "trialStartedAtMs", "trialEndsAtMs", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Perfil privado do utilizador (inclui teste gratuito de 5 dias e activação manual pelo administrador)."
+    },
+    "/users/{userId}/children/{childId}": {
+      "schema": { "$ref": "#/entities/ChildProfile" },
+      "description": "Perfis dos filhos monitorizados pela conta."
+    },
+    "/users/{userId}/linkedDevices/{deviceUid}": {
+      "schema": { "$ref": "#/entities/LinkedDevice" },
+      "description": "Dispositivos filho autorizados a enviar telemetria e alertas."
+    },
+    "/users/{userId}/sharedNotifications/{notifId}": {
+      "schema": { "$ref": "#/entities/SharedNotification" },
+      "description": "Notificações filtradas e partilhadas com consentimento."
+    },
+    "/users/{userId}/callLogs/{callId}": {
+      "schema": { "$ref": "#/entities/CallLogRecord" },
+      "description": "Histórico de chamadas telefónicas sincronizado com permissão READ_CALL_LOG."
+    },
+    "/users/{userId}/safeZones/{zoneId}": {
+      "schema": { "$ref": "#/entities/SafeZone" },
+      "description": "Zonas seguras configuradas para cada filho."
+    },
+    "/users/{userId}/locationHistory/{pointId}": {
+      "schema": { "$ref": "#/entities/LocationPoint" },
+      "description": "Histórico autorizado de localização GPS."
+    },
+    "/users/{userId}/appUsage/{appId}": {
+      "schema": { "$ref": "#/entities/AppUsageRecord" },
+      "description": "Utilização e limites por aplicação."
+    },
+    "/users/{userId}/alerts/{alertId}": {
+      "schema": { "$ref": "#/entities/AlertEvent" },
+      "description": "Alertas automáticos e emergências SOS."
+    },
+    "/users/{userId}/alertSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/AlertPreference" },
+      "description": "Preferências individuais por tipo de alerta."
+    },
+    "/users/{userId}/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Histórico transparente de acessos parentais e alterações."
+    },
+    "/users/{userId}/aiInsights/{insightId}": {
+      "schema": { "$ref": "#/entities/AiInsight" },
+      "description": "Relatórios e recomendações gerados pelo assistente parental IA."
+    },
+    "/users/{userId}/guardians/{guardianId}": {
+      "schema": { "$ref": "#/entities/GuardianMember" },
+      "description": "Encarregados de educação adicionais autorizados."
+    },
+    "/pairingCodes/{code}": {
+      "schema": { "$ref": "#/entities/PairingCode" },
+      "description": "Códigos temporários de emparelhamento de dispositivos."
+    },
+    "/guardianInvites/{code}": {
+      "schema": { "$ref": "#/entities/GuardianInvite" },
+      "description": "Convites temporários de utilização única para co-encarregados."
+    },
+    "/billingSubscriptions/{userId}": {
+      "schema": { "$ref": "#/entities/BillingSubscription" },
+      "description": "Estado e validade paga da subscrição individual de 200 MZN por 30 dias. Escrita exclusiva pelo UID técnico ts8JSeZT1XTvpFOHR6AO1snq3BC3."
+    },
+    "/billingOrders/{orderId}": {
+      "schema": { "$ref": "#/entities/BillingOrder" },
+      "description": "Registos de pedidos e pagamentos individuais (200 MZN / 30 dias). Escrita exclusiva pelo UID técnico ts8JSeZT1XTvpFOHR6AO1snq3BC3."
+    },
+    "/deviceTrials/{deviceHash}": {
+      "schema": { "$ref": "#/entities/DeviceTrial" },
+      "description": "Bloqueio imutável por dispositivo para o teste grátis de 5 dias (apenas o administrador pode apagar/repor)."
+    }
+  }
+}

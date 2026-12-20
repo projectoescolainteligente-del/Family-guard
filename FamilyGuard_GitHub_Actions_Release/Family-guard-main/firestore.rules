@@ -1,0 +1,992 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Shared Helpers ----
+    function billingServiceUid() {
+      return 'ts8JSeZT1XTvpFOHR6AO1snq3BC3';
+    }
+
+    function billingPlanId() {
+      return 'individual_200mzn_30d';
+    }
+
+    function billingAmountMzn() {
+      return 200;
+    }
+
+    function billingPeriodMs() {
+      return 2592000000; // 30 days * 86,400,000 ms
+    }
+
+    function isBillingService() {
+      return request.auth != null && request.auth.uid == billingServiceUid();
+    }
+
+    // Strict allow-list: only Google Sign-In clients (never billing UID, email/password, anonymous, or custom tokens)
+    function isClientUser() {
+      return request.auth != null &&
+        !isBillingService() &&
+        ('firebase' in request.auth.token) &&
+        ('sign_in_provider' in request.auth.token.firebase) &&
+        request.auth.token.firebase.sign_in_provider == 'google.com';
+    }
+
+    function isSignedIn() {
+      return isClientUser();
+    }
+
+    function isAdmin() {
+      return isClientUser() &&
+        ('email' in request.auth.token) &&
+        request.auth.token.email == 'masquil0000@gmail.com' &&
+        ('email_verified' in request.auth.token) &&
+        request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isClientUser() && request.auth.uid == userId;
+    }
+
+    function hasUserDoc(uid) {
+      return exists(/databases/$(database)/documents/users/$(uid));
+    }
+
+    function isNotSuspended(uid) {
+      return !hasUserDoc(uid) ||
+        !('accountStatus' in get(/databases/$(database)/documents/users/$(uid)).data) ||
+        get(/databases/$(database)/documents/users/$(uid)).data.accountStatus != 'SUSPENDED';
+    }
+
+    function isEligibleBillingParent(uid) {
+      return hasUserDoc(uid) &&
+        get(/databases/$(database)/documents/users/$(uid)).data.role == 'PARENT' &&
+        (!('accountStatus' in get(/databases/$(database)/documents/users/$(uid)).data) ||
+          get(/databases/$(database)/documents/users/$(uid)).data.accountStatus != 'SUSPENDED');
+    }
+
+    function hasActivePaidSubscription(uid) {
+      return exists(/databases/$(database)/documents/billingSubscriptions/$(uid)) &&
+        get(/databases/$(database)/documents/billingSubscriptions/$(uid)).data.status == 'ACTIVE' &&
+        ('paidUntilMs' in get(/databases/$(database)/documents/billingSubscriptions/$(uid)).data) &&
+        get(/databases/$(database)/documents/billingSubscriptions/$(uid)).data.paidUntilMs is int &&
+        request.time.toMillis() <= get(/databases/$(database)/documents/billingSubscriptions/$(uid)).data.paidUntilMs;
+    }
+
+    function isTrialAccount(uid) {
+      return !isAdmin() &&
+        hasUserDoc(uid) &&
+        get(/databases/$(database)/documents/users/$(uid)).data.accountStatus == 'TRIAL' &&
+        !hasActivePaidSubscription(uid);
+    }
+
+    function canReadNotifications(familyOwnerUid) {
+      return isAdmin() || (
+        isClientUser() &&
+        isNotSuspended(request.auth.uid) &&
+        isNotSuspended(familyOwnerUid) &&
+        (
+          // 1) Manual admin activation on caller's own account (individual, separate from trial & paid billing)
+          (
+            hasUserDoc(request.auth.uid) &&
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.accountStatus == 'ACTIVE'
+          ) ||
+          // 2) 5-day free trial on caller's own account (individual, separate from paid billing & manual activation)
+          (
+            hasUserDoc(request.auth.uid) &&
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.accountStatus == 'TRIAL' &&
+            ('trialEndsAtMs' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data) &&
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.trialEndsAtMs is int &&
+            request.time.toMillis() <= get(/databases/$(database)/documents/users/$(request.auth.uid)).data.trialEndsAtMs
+          ) ||
+          // 3) Paid individual subscription (200 MZN / 30 days) owned by caller ONLY (never shared across family)
+          hasActivePaidSubscription(request.auth.uid)
+        )
+      );
+    }
+
+    function isValidDeviceHash(h) {
+      return h is string && h.matches('^[a-f0-9]{64}$');
+    }
+
+    function isValidInitialTrial(data) {
+      return data.accountStatus == 'TRIAL' &&
+        (!('activatedByAdmin' in data) || data.activatedByAdmin == false) &&
+        data.trialStartedAtMs is int &&
+        data.trialEndsAtMs is int &&
+        data.trialStartedAtMs >= request.time.toMillis() - 300000 &&
+        data.trialStartedAtMs <= request.time.toMillis() + 60000 &&
+        data.trialEndsAtMs == data.trialStartedAtMs + 432000000;
+    }
+
+    function isValidNewDeviceTrial(data) {
+      return isValidInitialTrial(data) &&
+        !exists(/databases/$(database)/documents/deviceTrials/$(data.trialDeviceHash)) &&
+        existsAfter(/databases/$(database)/documents/deviceTrials/$(data.trialDeviceHash)) &&
+        getAfter(/databases/$(database)/documents/deviceTrials/$(data.trialDeviceHash)).data.deviceHash == data.trialDeviceHash &&
+        getAfter(/databases/$(database)/documents/deviceTrials/$(data.trialDeviceHash)).data.firstUserId == request.auth.uid &&
+        getAfter(/databases/$(database)/documents/deviceTrials/$(data.trialDeviceHash)).data.trialStartedAtMs == data.trialStartedAtMs &&
+        getAfter(/databases/$(database)/documents/deviceTrials/$(data.trialDeviceHash)).data.trialEndsAtMs == data.trialEndsAtMs;
+    }
+
+    function isValidInheritedDeviceTrial(data) {
+      return data.accountStatus == 'TRIAL' &&
+        (!('activatedByAdmin' in data) || data.activatedByAdmin == false) &&
+        exists(/databases/$(database)/documents/deviceTrials/$(data.trialDeviceHash)) &&
+        data.trialStartedAtMs == get(/databases/$(database)/documents/deviceTrials/$(data.trialDeviceHash)).data.trialStartedAtMs &&
+        data.trialEndsAtMs == get(/databases/$(database)/documents/deviceTrials/$(data.trialDeviceHash)).data.trialEndsAtMs;
+    }
+
+    function isGuardianOf(parentUid) {
+      return isClientUser() &&
+        exists(/databases/$(database)/documents/users/$(parentUid)/guardians/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(parentUid)/guardians/$(request.auth.uid)).data.status == 'ACTIVE';
+    }
+
+    function isParentOrGuardian(userId) {
+      return isAdmin() ||
+        (isClientUser() &&
+          (isOwner(userId) || isGuardianOf(userId)) &&
+          isNotSuspended(request.auth.uid) &&
+          isNotSuspended(userId));
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isLinkedChildOf(parentUid) {
+      return isClientUser() &&
+        exists(/databases/$(database)/documents/users/$(parentUid)/linkedDevices/$(request.auth.uid));
+    }
+
+    function validTimestamp(val) {
+      return val is timestamp && val <= request.time;
+    }
+
+    // ---- Validators ----
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId.size() <= 128 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        (!('email' in data) || data.email == null || (data.email is string && data.email.size() <= 160)) &&
+        data.role in ['PARENT', 'CHILD'] &&
+        (!('biometricEnabled' in data) || data.biometricEnabled == null || data.biometricEnabled is bool) &&
+        (!('photoUrl' in data) || data.photoUrl == null || (data.photoUrl is string && data.photoUrl.size() <= 500)) &&
+        (!('linkedFamilyOwnerUid' in data) || data.linkedFamilyOwnerUid == null || (data.linkedFamilyOwnerUid is string && data.linkedFamilyOwnerUid.size() <= 128)) &&
+        (!('linkedFamilyLabel' in data) || data.linkedFamilyLabel == null || (data.linkedFamilyLabel is string && data.linkedFamilyLabel.size() <= 80)) &&
+        (!('accountStatus' in data) || data.accountStatus in ['TRIAL', 'ACTIVE', 'SUSPENDED']) &&
+        (!('trialStartedAtMs' in data) || data.trialStartedAtMs == null || data.trialStartedAtMs is int) &&
+        (!('trialEndsAtMs' in data) || data.trialEndsAtMs == null || data.trialEndsAtMs is int) &&
+        (!('trialDeviceHash' in data) || data.trialDeviceHash == null || isValidDeviceHash(data.trialDeviceHash)) &&
+        (!('activatedByAdmin' in data) || data.activatedByAdmin == null || data.activatedByAdmin is bool);
+    }
+
+    function isValidChildProfile(data) {
+      return data.userId is string && data.userId.size() <= 128 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+        (!('age' in data) || data.age == null || (data.age is int && data.age >= 1 && data.age <= 25)) &&
+        data.deviceModel is string && data.deviceModel.size() >= 1 && data.deviceModel.size() <= 80 &&
+        (!('online' in data) || data.online is bool) &&
+        data.batteryPercent is int && data.batteryPercent >= 0 && data.batteryPercent <= 100 &&
+        (!('charging' in data) || data.charging is bool) &&
+        (!('lastSyncMs' in data) || data.lastSyncMs is int) &&
+        (!('dailyScreenTimeMinutes' in data) || (data.dailyScreenTimeMinutes is int && data.dailyScreenTimeMinutes >= 0 && data.dailyScreenTimeMinutes <= 1440)) &&
+        data.dailyLimitMinutes is int && (data.dailyLimitMinutes == 0 || (data.dailyLimitMinutes >= 15 && data.dailyLimitMinutes <= 1440)) &&
+        (!('studySchedule' in data) || (data.studySchedule is string && data.studySchedule.size() <= 60)) &&
+        (!('bedtimeSchedule' in data) || (data.bedtimeSchedule is string && data.bedtimeSchedule.size() <= 60)) &&
+        (!('sharingNotifications' in data) || data.sharingNotifications is bool) &&
+        (!('sharingLocation' in data) || data.sharingLocation is bool) &&
+        (!('sharingAppUsage' in data) || data.sharingAppUsage is bool) &&
+        (!('linkedDeviceUid' in data) || data.linkedDeviceUid == null || (data.linkedDeviceUid is string && data.linkedDeviceUid.size() <= 128)) &&
+        (!('lastLatitude' in data) || data.lastLatitude == null || (data.lastLatitude is number && data.lastLatitude >= -90 && data.lastLatitude <= 90)) &&
+        (!('lastLongitude' in data) || data.lastLongitude == null || (data.lastLongitude is number && data.lastLongitude >= -180 && data.lastLongitude <= 180)) &&
+        (!('lastLocationLabel' in data) || data.lastLocationLabel == null || (data.lastLocationLabel is string && data.lastLocationLabel.size() <= 120)) &&
+        (!('lastLocationTimeMs' in data) || data.lastLocationTimeMs == null || data.lastLocationTimeMs is int) &&
+        (!('parentUnlockHash' in data) || data.parentUnlockHash == null || (data.parentUnlockHash is string && data.parentUnlockHash.size() <= 160));
+    }
+
+    function isValidPairingCode(data) {
+      return data.ownerId is string && data.ownerId.size() <= 128 &&
+        data.childId is string && data.childId.size() >= 1 && data.childId.size() <= 128 &&
+        data.childName is string && data.childName.size() >= 1 && data.childName.size() <= 60 &&
+        (!('familyLabel' in data) || (data.familyLabel is string && data.familyLabel.size() <= 80)) &&
+        data.expiresAtMs is int &&
+        data.used is bool &&
+        (!('claimedByUid' in data) || data.claimedByUid == null || (data.claimedByUid is string && data.claimedByUid.size() <= 128)) &&
+        (!('childDeviceModel' in data) || data.childDeviceModel == null || (data.childDeviceModel is string && data.childDeviceModel.size() <= 80));
+    }
+
+    function isValidGuardianInvite(data) {
+      return data.ownerId is string && data.ownerId.size() <= 128 &&
+        data.familyLabel is string && data.familyLabel.size() >= 1 && data.familyLabel.size() <= 80 &&
+        data.roleLabel is string && data.roleLabel.size() >= 1 && data.roleLabel.size() <= 60 &&
+        (!('invitedEmail' in data) || data.invitedEmail == null || (data.invitedEmail is string && data.invitedEmail.size() <= 160)) &&
+        data.expiresAtMs is int &&
+        data.used is bool &&
+        (!('claimedByUid' in data) || data.claimedByUid == null || (data.claimedByUid is string && data.claimedByUid.size() <= 128)) &&
+        (!('claimedByName' in data) || data.claimedByName == null || (data.claimedByName is string && data.claimedByName.size() <= 80)) &&
+        (!('claimedByEmail' in data) || data.claimedByEmail == null || (data.claimedByEmail is string && data.claimedByEmail.size() <= 160));
+    }
+
+    function isValidLinkedDevice(data) {
+      return data.ownerId is string && data.ownerId.size() <= 128 &&
+        data.deviceUid is string && data.deviceUid.size() >= 1 && data.deviceUid.size() <= 128 &&
+        data.childId is string && data.childId.size() >= 1 && data.childId.size() <= 128 &&
+        data.childName is string && data.childName.size() >= 1 && data.childName.size() <= 60;
+    }
+
+    function isValidSharedNotification(data) {
+      return data.userId is string && data.userId.size() <= 128 &&
+        data.childId is string && data.childId.size() >= 1 && data.childId.size() <= 128 &&
+        data.appName is string && data.appName.size() >= 1 && data.appName.size() <= 60 &&
+        (!('packageName' in data) || data.packageName == null || (data.packageName is string && data.packageName.size() <= 160)) &&
+        data.category in ['SOCIAL', 'MESSAGE', 'SYSTEM', 'SAFETY', 'EDUCATION', 'OTHER'] &&
+        data.contentPreview is string && data.contentPreview.size() <= 240 &&
+        data.sensitiveFiltered is bool &&
+        (!('direction' in data) || data.direction == null || data.direction in ['INCOMING', 'OUTGOING']) &&
+        data.timestampMs is int;
+    }
+
+    function isValidCallLog(data) {
+      return data.userId is string && data.userId.size() <= 128 &&
+        data.childId is string && data.childId.size() >= 1 && data.childId.size() <= 128 &&
+        data.phoneNumber is string && data.phoneNumber.size() >= 1 && data.phoneNumber.size() <= 40 &&
+        (!('contactName' in data) || data.contactName == null || (data.contactName is string && data.contactName.size() <= 80)) &&
+        data.callType in ['INCOMING', 'OUTGOING', 'MISSED', 'REJECTED', 'OTHER'] &&
+        data.durationSeconds is int && data.durationSeconds >= 0 && data.durationSeconds <= 86400 &&
+        data.timestampMs is int;
+    }
+
+    function isValidSafeZone(data) {
+      return data.userId is string && data.userId.size() <= 128 &&
+        data.childId is string && data.childId.size() >= 1 && data.childId.size() <= 128 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+        data.zoneType in ['HOME', 'SCHOOL', 'OTHER'] &&
+        data.latitude is number && data.latitude >= -90 && data.latitude <= 90 &&
+        data.longitude is number && data.longitude >= -180 && data.longitude <= 180 &&
+        data.radiusMeters is int && data.radiusMeters >= 50 && data.radiusMeters <= 10000 &&
+        (!('alertOnEnter' in data) || data.alertOnEnter is bool) &&
+        (!('alertOnExit' in data) || data.alertOnExit is bool);
+    }
+
+    function isValidLocationPoint(data) {
+      return data.userId is string && data.userId.size() <= 128 &&
+        data.childId is string && data.childId.size() >= 1 && data.childId.size() <= 128 &&
+        data.latitude is number && data.latitude >= -90 && data.latitude <= 90 &&
+        data.longitude is number && data.longitude >= -180 && data.longitude <= 180 &&
+        (!('accuracyMeters' in data) || data.accuracyMeters == null || data.accuracyMeters is number) &&
+        (!('label' in data) || data.label == null || (data.label is string && data.label.size() <= 120)) &&
+        (!('zoneEvent' in data) || data.zoneEvent == null || (data.zoneEvent is string && data.zoneEvent.size() <= 60)) &&
+        data.recordedAtMs is int;
+    }
+
+    function isValidAppUsage(data) {
+      return data.userId is string && data.userId.size() <= 128 &&
+        data.childId is string && data.childId.size() >= 1 && data.childId.size() <= 128 &&
+        data.appName is string && data.appName.size() >= 1 && data.appName.size() <= 80 &&
+        (!('packageName' in data) || data.packageName == null || (data.packageName is string && data.packageName.size() <= 160)) &&
+        data.category in ['SOCIAL', 'VIDEO', 'GAMES', 'EDUCATION', 'COMMUNICATION', 'UTILITIES', 'OTHER'] &&
+        data.minutesToday is int && data.minutesToday >= 0 && data.minutesToday <= 1440 &&
+        (!('weeklyMinutes' in data) || (data.weeklyMinutes is int && data.weeklyMinutes >= 0 && data.weeklyMinutes <= 10080)) &&
+        data.dailyLimitMinutes is int && data.dailyLimitMinutes >= 0 && data.dailyLimitMinutes <= 1440 &&
+        (!('blockedDuringStudy' in data) || data.blockedDuringStudy is bool) &&
+        (!('blockedDuringRest' in data) || data.blockedDuringRest is bool) &&
+        (!('newlyInstalled' in data) || data.newlyInstalled is bool);
+    }
+
+    function isValidAlertEvent(data) {
+      return data.userId is string && data.userId.size() <= 128 &&
+        data.childId is string && data.childId.size() >= 1 && data.childId.size() <= 128 &&
+        data.childName is string && data.childName.size() >= 1 && data.childName.size() <= 60 &&
+        data.alertType in ['SOS', 'LOW_BATTERY', 'OFFLINE', 'GEOFENCE_ENTER', 'GEOFENCE_EXIT', 'SCREEN_LIMIT', 'NEW_APP', 'SYNC_PAUSED', 'PERMISSION_CHANGED'] &&
+        data.severity in ['INFO', 'WARNING', 'CRITICAL'] &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.message is string && data.message.size() >= 1 && data.message.size() <= 500 &&
+        (!('latitude' in data) || data.latitude == null || (data.latitude is number && data.latitude >= -90 && data.latitude <= 90)) &&
+        (!('longitude' in data) || data.longitude == null || (data.longitude is number && data.longitude >= -180 && data.longitude <= 180)) &&
+        (!('batteryPercent' in data) || data.batteryPercent == null || (data.batteryPercent is int && data.batteryPercent >= 0 && data.batteryPercent <= 100)) &&
+        data.acknowledged is bool &&
+        data.createdAtMs is int;
+    }
+
+    function isValidAlertPreference(data) {
+      return data.userId is string && data.userId.size() <= 128 &&
+        data.alertType is string && data.alertType.size() >= 1 && data.alertType.size() <= 40 &&
+        data.enabled is bool &&
+        (!('thresholdValue' in data) || data.thresholdValue == null || (data.thresholdValue is int && data.thresholdValue >= 0 && data.thresholdValue <= 1440));
+    }
+
+    function isValidAuditLog(data) {
+      return data.userId is string && data.userId.size() <= 128 &&
+        data.actorUid is string && data.actorUid.size() <= 128 &&
+        data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 80 &&
+        data.action is string && data.action.size() >= 1 && data.action.size() <= 80 &&
+        data.details is string && data.details.size() <= 400 &&
+        (!('targetChildId' in data) || data.targetChildId == null || (data.targetChildId is string && data.targetChildId.size() <= 128)) &&
+        data.timestampMs is int;
+    }
+
+    function isValidAiInsight(data) {
+      return data.userId is string && data.userId.size() <= 128 &&
+        data.childId is string && data.childId.size() >= 1 && data.childId.size() <= 128 &&
+        data.reportType in ['DAILY', 'WEEKLY', 'SAFETY', 'LIMITS'] &&
+        data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 2000 &&
+        data.riskLevel in ['LOW', 'MODERATE', 'HIGH'] &&
+        (!('cyberbullyingNote' in data) || data.cyberbullyingNote == null || (data.cyberbullyingNote is string && data.cyberbullyingNote.size() <= 600)) &&
+        data.recommendations is list && data.recommendations.size() <= 10 &&
+        (data.recommendations.size() == 0 || data.recommendations[0] is string) &&
+        data.generatedAtMs is int;
+    }
+
+    function isValidGuardianMember(data) {
+      return data.userId is string && data.userId.size() <= 128 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.roleLabel is string && data.roleLabel.size() >= 1 && data.roleLabel.size() <= 60 &&
+        (!('permissionsSummary' in data) || data.permissionsSummary == null || (data.permissionsSummary is string && data.permissionsSummary.size() <= 200)) &&
+        (!('guardianUid' in data) || data.guardianUid == null || (data.guardianUid is string && data.guardianUid.size() <= 128)) &&
+        (!('inviteCode' in data) || data.inviteCode == null || (data.inviteCode is string && data.inviteCode.size() <= 16)) &&
+        (!('status' in data) || data.status in ['ACTIVE', 'REGISTERED']) &&
+        data.addedAtMs is int;
+    }
+
+    function isValidBillingSubscription(data) {
+      return isValidId(data.userId) &&
+        data.planId == billingPlanId() &&
+        data.amountMzn is int && data.amountMzn == billingAmountMzn() &&
+        data.currency == 'MZN' &&
+        data.durationDays is int && data.durationDays == 30 &&
+        data.status in ['PENDING', 'ACTIVE', 'EXPIRED', 'CANCELLED'] &&
+        data.currentPeriodStartMs is int && data.currentPeriodStartMs >= 0 &&
+        data.paidUntilMs is int && data.paidUntilMs >= data.currentPeriodStartMs &&
+        (!('lastOrderId' in data) || data.lastOrderId == null || isValidId(data.lastOrderId)) &&
+        (!('paymentMethod' in data) || data.paymentMethod == null || data.paymentMethod in ['NONE', 'MPESA', 'EMOLA', 'MKESH', 'BANK', 'OTHER']) &&
+        (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 240)) &&
+        (!('cancelledAtMs' in data) || data.cancelledAtMs == null || (data.cancelledAtMs is int && data.cancelledAtMs >= 0)) &&
+        data.updatedByUid == billingServiceUid();
+    }
+
+    function isValidBillingOrder(data) {
+      return isValidId(data.orderId) &&
+        isValidId(data.userId) &&
+        data.planId == billingPlanId() &&
+        data.amountMzn is int && data.amountMzn == billingAmountMzn() &&
+        data.currency == 'MZN' &&
+        data.durationDays is int && data.durationDays == 30 &&
+        data.status in ['PENDING', 'PAID', 'FAILED', 'CANCELLED', 'REFUNDED'] &&
+        data.provider in ['NONE', 'MPESA', 'EMOLA', 'MKESH', 'BANK', 'OTHER'] &&
+        (!('externalReference' in data) || data.externalReference == null || (data.externalReference is string && data.externalReference.size() <= 128)) &&
+        (!('paidAtMs' in data) || data.paidAtMs == null || (data.paidAtMs is int && data.paidAtMs >= 0)) &&
+        (!('periodStartMs' in data) || data.periodStartMs == null || (data.periodStartMs is int && data.periodStartMs >= 0)) &&
+        (!('periodEndMs' in data) || data.periodEndMs == null || (data.periodEndMs is int && data.periodEndMs >= 0)) &&
+        (
+          (!('periodStartMs' in data) || data.periodStartMs == null) &&
+          (!('periodEndMs' in data) || data.periodEndMs == null)
+          ||
+          (
+            ('periodStartMs' in data) && data.periodStartMs is int &&
+            ('periodEndMs' in data) && data.periodEndMs is int &&
+            data.periodEndMs == data.periodStartMs + billingPeriodMs()
+          )
+        ) &&
+        (!('failureReason' in data) || data.failureReason == null || (data.failureReason is string && data.failureReason.size() <= 240)) &&
+        data.createdByUid == billingServiceUid();
+    }
+
+    function isValidBillingOrderTransition(prevStatus, nextStatus) {
+      return (prevStatus == 'PENDING' && nextStatus in ['PENDING', 'PAID', 'FAILED', 'CANCELLED']) ||
+        (prevStatus == 'PAID' && nextStatus == 'REFUNDED');
+    }
+
+    // ---- Users ----
+    match /users/{userId} {
+      // Owner always reads own profile (so suspended users see the Suspended screen); admin reads all profiles
+      allow get: if (isOwner(userId) || isAdmin()) && isValidId(userId);
+      allow list: if isAdmin();
+
+      allow create: if isOwner(userId) && isValidId(userId) &&
+        incoming().userId == request.auth.uid &&
+        incoming().keys().hasAll(['userId', 'displayName', 'role', 'accountStatus', 'trialStartedAtMs', 'trialEndsAtMs', 'trialDeviceHash', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly([
+          'userId', 'displayName', 'email', 'role', 'biometricEnabled', 'photoUrl',
+          'linkedFamilyOwnerUid', 'linkedFamilyLabel',
+          'accountStatus', 'trialStartedAtMs', 'trialEndsAtMs', 'trialDeviceHash', 'activatedByAdmin',
+          'createdAt', 'updatedAt'
+        ]) &&
+        validTimestamp(incoming().createdAt) &&
+        validTimestamp(incoming().updatedAt) &&
+        isValidUserProfile(incoming()) &&
+        isValidDeviceHash(incoming().trialDeviceHash) &&
+        (isAdmin() || isValidNewDeviceTrial(incoming()) || isValidInheritedDeviceTrial(incoming()));
+
+      allow update: if isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        validTimestamp(incoming().updatedAt) &&
+        (
+          // Admin can activate, suspend, or adjust trial window
+          (isAdmin() &&
+            incoming().accountStatus in ['TRIAL', 'ACTIVE', 'SUSPENDED'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'accountStatus', 'activatedByAdmin', 'trialStartedAtMs', 'trialEndsAtMs', 'updatedAt'
+            ])) ||
+          // Owner updates normal profile fields (CANNOT touch accountStatus or trial timestamps)
+          (isOwner(userId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'email', 'role', 'biometricEnabled', 'photoUrl',
+              'linkedFamilyOwnerUid', 'linkedFamilyLabel', 'updatedAt'
+            ])) ||
+          // One-time migration for legacy profiles created before trial tracking
+          (isOwner(userId) &&
+            !('accountStatus' in existing()) &&
+            isValidInitialTrial(incoming()) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'email', 'role', 'photoUrl',
+              'accountStatus', 'trialStartedAtMs', 'trialEndsAtMs', 'activatedByAdmin', 'updatedAt'
+            ]))
+        );
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // ---- Children ----
+      match /children/{childId} {
+        allow get: if (isParentOrGuardian(userId) ||
+          (isSignedIn() && isLinkedChildOf(userId) && resource != null && resource.data.linkedDeviceUid == request.auth.uid)) &&
+          isValidId(childId);
+        allow list: if isParentOrGuardian(userId);
+
+        allow create: if isParentOrGuardian(userId) && isValidId(childId) &&
+          incoming().userId == userId &&
+          incoming().keys().hasAll(['userId', 'name', 'deviceModel', 'batteryPercent', 'dailyLimitMinutes', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly([
+            'userId', 'name', 'age', 'deviceModel', 'online', 'batteryPercent', 'charging',
+            'lastSyncMs', 'dailyScreenTimeMinutes', 'dailyLimitMinutes', 'studySchedule',
+            'bedtimeSchedule', 'sharingNotifications', 'sharingLocation', 'sharingAppUsage',
+            'linkedDeviceUid', 'lastLatitude', 'lastLongitude', 'lastLocationLabel',
+            'lastLocationTimeMs', 'parentUnlockHash', 'createdAt', 'updatedAt'
+          ]) &&
+          validTimestamp(incoming().createdAt) &&
+          validTimestamp(incoming().updatedAt) &&
+          isValidChildProfile(incoming());
+
+        allow update: if isValidId(childId) &&
+          isValidChildProfile(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          validTimestamp(incoming().updatedAt) &&
+          (
+            (
+              isParentOrGuardian(userId) &&
+              (
+                !isTrialAccount(userId) ||
+                !('linkedDeviceUid' in existing()) ||
+                existing().linkedDeviceUid == null ||
+                incoming().linkedDeviceUid == existing().linkedDeviceUid
+              ) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'name', 'age', 'deviceModel', 'online', 'batteryPercent', 'charging',
+                'lastSyncMs', 'dailyScreenTimeMinutes', 'dailyLimitMinutes', 'studySchedule',
+                'bedtimeSchedule', 'sharingNotifications', 'sharingLocation', 'sharingAppUsage',
+                'linkedDeviceUid', 'lastLatitude', 'lastLongitude', 'lastLocationLabel',
+                'lastLocationTimeMs', 'parentUnlockHash', 'updatedAt'
+              ])
+            ) ||
+            (
+              isLinkedChildOf(userId) &&
+              'linkedDeviceUid' in existing() &&
+              existing().linkedDeviceUid == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'online', 'batteryPercent', 'charging', 'lastSyncMs', 'dailyScreenTimeMinutes',
+                'lastLatitude', 'lastLongitude', 'lastLocationLabel', 'lastLocationTimeMs', 'updatedAt'
+              ])
+            )
+          );
+
+        allow delete: if isOwner(userId) && isValidId(childId) && !isTrialAccount(userId);
+      }
+
+      // ---- Linked Devices (explicitly authorized by parent or active guardian) ----
+      match /linkedDevices/{deviceUid} {
+        allow get: if (isParentOrGuardian(userId) || (isClientUser() && request.auth.uid == deviceUid)) && isValidId(deviceUid);
+        allow list: if isParentOrGuardian(userId);
+
+        allow create: if isParentOrGuardian(userId) && isValidId(deviceUid) &&
+          incoming().ownerId == userId &&
+          incoming().deviceUid == deviceUid &&
+          incoming().keys().hasAll(['ownerId', 'deviceUid', 'childId', 'childName', 'createdAt']) &&
+          incoming().keys().hasOnly(['ownerId', 'deviceUid', 'childId', 'childName', 'createdAt']) &&
+          validTimestamp(incoming().createdAt) &&
+          isValidLinkedDevice(incoming());
+
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(deviceUid) && !isTrialAccount(userId);
+      }
+
+      // ---- Shared Notifications (Locked after 5-day free trial unless activated by Admin) ----
+      match /sharedNotifications/{notifId} {
+        allow get: if isParentOrGuardian(userId) && canReadNotifications(userId) && isValidId(notifId);
+        allow list: if isParentOrGuardian(userId) && canReadNotifications(userId);
+
+        allow create: if (isParentOrGuardian(userId) || isLinkedChildOf(userId)) && isValidId(notifId) &&
+          incoming().userId == userId &&
+          incoming().keys().hasAll(['userId', 'childId', 'appName', 'category', 'contentPreview', 'sensitiveFiltered', 'timestampMs', 'createdAt']) &&
+          incoming().keys().hasOnly(['userId', 'childId', 'appName', 'packageName', 'category', 'contentPreview', 'sensitiveFiltered', 'direction', 'timestampMs', 'createdAt']) &&
+          validTimestamp(incoming().createdAt) &&
+          isValidSharedNotification(incoming());
+
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(notifId);
+      }
+
+      // ---- Call Logs (Requires explicit READ_CALL_LOG permission on child device) ----
+      match /callLogs/{callId} {
+        allow get: if isParentOrGuardian(userId) && isValidId(callId);
+        allow list: if isParentOrGuardian(userId);
+
+        allow create: if (isParentOrGuardian(userId) || isLinkedChildOf(userId)) && isValidId(callId) &&
+          incoming().userId == userId &&
+          incoming().keys().hasAll(['userId', 'childId', 'phoneNumber', 'callType', 'durationSeconds', 'timestampMs', 'createdAt']) &&
+          incoming().keys().hasOnly(['userId', 'childId', 'phoneNumber', 'contactName', 'callType', 'durationSeconds', 'timestampMs', 'createdAt']) &&
+          validTimestamp(incoming().createdAt) &&
+          isValidCallLog(incoming());
+
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(callId);
+      }
+
+      // ---- Safe Zones ----
+      match /safeZones/{zoneId} {
+        allow get: if isParentOrGuardian(userId) && isValidId(zoneId);
+        allow list: if isParentOrGuardian(userId);
+
+        allow create: if isParentOrGuardian(userId) && isValidId(zoneId) &&
+          incoming().userId == userId &&
+          incoming().keys().hasAll(['userId', 'childId', 'name', 'zoneType', 'latitude', 'longitude', 'radiusMeters', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'childId', 'name', 'zoneType', 'latitude', 'longitude', 'radiusMeters', 'alertOnEnter', 'alertOnExit', 'createdAt', 'updatedAt']) &&
+          validTimestamp(incoming().createdAt) &&
+          validTimestamp(incoming().updatedAt) &&
+          isValidSafeZone(incoming());
+
+        allow update: if isParentOrGuardian(userId) && isValidId(zoneId) &&
+          isValidSafeZone(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          validTimestamp(incoming().updatedAt) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'zoneType', 'latitude', 'longitude', 'radiusMeters', 'alertOnEnter', 'alertOnExit', 'updatedAt']);
+
+        allow delete: if isParentOrGuardian(userId) && isValidId(zoneId);
+      }
+
+      // ---- Location History ----
+      match /locationHistory/{pointId} {
+        allow get: if isParentOrGuardian(userId) && isValidId(pointId);
+        allow list: if isParentOrGuardian(userId);
+
+        allow create: if (isParentOrGuardian(userId) || isLinkedChildOf(userId)) && isValidId(pointId) &&
+          incoming().userId == userId &&
+          incoming().keys().hasAll(['userId', 'childId', 'latitude', 'longitude', 'recordedAtMs', 'createdAt']) &&
+          incoming().keys().hasOnly(['userId', 'childId', 'latitude', 'longitude', 'accuracyMeters', 'label', 'zoneEvent', 'recordedAtMs', 'createdAt']) &&
+          validTimestamp(incoming().createdAt) &&
+          isValidLocationPoint(incoming());
+
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(pointId);
+      }
+
+      // ---- App Usage & Limits ----
+      match /appUsage/{appId} {
+        allow get: if isParentOrGuardian(userId) && isValidId(appId);
+        allow list: if isParentOrGuardian(userId);
+
+        allow create: if isValidId(appId) &&
+          incoming().userId == userId &&
+          incoming().keys().hasAll(['userId', 'childId', 'appName', 'category', 'minutesToday', 'dailyLimitMinutes', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly([
+            'userId', 'childId', 'appName', 'packageName', 'category', 'minutesToday',
+            'weeklyMinutes', 'dailyLimitMinutes', 'blockedDuringStudy', 'blockedDuringRest',
+            'newlyInstalled', 'createdAt', 'updatedAt'
+          ]) &&
+          validTimestamp(incoming().createdAt) &&
+          validTimestamp(incoming().updatedAt) &&
+          isValidAppUsage(incoming()) &&
+          (
+            isParentOrGuardian(userId) ||
+            (
+              isLinkedChildOf(userId) &&
+              exists(/databases/$(database)/documents/users/$(userId)/children/$(incoming().childId)) &&
+              get(/databases/$(database)/documents/users/$(userId)/children/$(incoming().childId)).data.linkedDeviceUid == request.auth.uid &&
+              incoming().dailyLimitMinutes == 0 &&
+              (!('blockedDuringStudy' in incoming()) || incoming().blockedDuringStudy == false) &&
+              (!('blockedDuringRest' in incoming()) || incoming().blockedDuringRest == false)
+            )
+          );
+
+        allow update: if isValidId(appId) &&
+          isValidAppUsage(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().childId == existing().childId &&
+          incoming().createdAt == existing().createdAt &&
+          validTimestamp(incoming().updatedAt) &&
+          (
+            (
+              isParentOrGuardian(userId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'appName', 'packageName', 'category', 'minutesToday', 'weeklyMinutes',
+                'dailyLimitMinutes', 'blockedDuringStudy', 'blockedDuringRest', 'newlyInstalled', 'updatedAt'
+              ])
+            ) ||
+            (
+              isLinkedChildOf(userId) &&
+              exists(/databases/$(database)/documents/users/$(userId)/children/$(existing().childId)) &&
+              get(/databases/$(database)/documents/users/$(userId)/children/$(existing().childId)).data.linkedDeviceUid == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'appName', 'packageName', 'category', 'minutesToday', 'weeklyMinutes', 'updatedAt'
+              ])
+            )
+          );
+
+        allow delete: if isParentOrGuardian(userId) && isValidId(appId);
+      }
+
+      // ---- Alerts & SOS ----
+      match /alerts/{alertId} {
+        allow get: if isParentOrGuardian(userId) && isValidId(alertId);
+        allow list: if isParentOrGuardian(userId);
+
+        allow create: if (isParentOrGuardian(userId) || isLinkedChildOf(userId)) && isValidId(alertId) &&
+          incoming().userId == userId &&
+          incoming().keys().hasAll(['userId', 'childId', 'childName', 'alertType', 'severity', 'title', 'message', 'acknowledged', 'createdAtMs', 'createdAt']) &&
+          incoming().keys().hasOnly([
+            'userId', 'childId', 'childName', 'alertType', 'severity', 'title', 'message',
+            'latitude', 'longitude', 'batteryPercent', 'acknowledged', 'createdAtMs', 'createdAt'
+          ]) &&
+          validTimestamp(incoming().createdAt) &&
+          isValidAlertEvent(incoming());
+
+        allow update: if isParentOrGuardian(userId) && isValidId(alertId) &&
+          isValidAlertEvent(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['acknowledged']);
+
+        allow delete: if isOwner(userId) && isValidId(alertId);
+      }
+
+      // ---- Alert Preferences ----
+      match /alertSettings/{settingId} {
+        allow get: if isParentOrGuardian(userId) && isValidId(settingId);
+        allow list: if isParentOrGuardian(userId);
+
+        allow create: if isParentOrGuardian(userId) && isValidId(settingId) &&
+          incoming().userId == userId &&
+          incoming().keys().hasAll(['userId', 'alertType', 'enabled', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'alertType', 'enabled', 'thresholdValue', 'createdAt', 'updatedAt']) &&
+          validTimestamp(incoming().createdAt) &&
+          validTimestamp(incoming().updatedAt) &&
+          isValidAlertPreference(incoming());
+
+        allow update: if isParentOrGuardian(userId) && isValidId(settingId) &&
+          isValidAlertPreference(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          validTimestamp(incoming().updatedAt) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['enabled', 'thresholdValue', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(settingId);
+      }
+
+      // ---- Audit Logs ----
+      match /auditLogs/{logId} {
+        allow get: if isParentOrGuardian(userId) && isValidId(logId);
+        allow list: if isParentOrGuardian(userId);
+
+        allow create: if isParentOrGuardian(userId) && isValidId(logId) &&
+          incoming().userId == userId &&
+          incoming().actorUid == request.auth.uid &&
+          incoming().keys().hasAll(['userId', 'actorUid', 'actorName', 'action', 'details', 'timestampMs', 'createdAt']) &&
+          incoming().keys().hasOnly(['userId', 'actorUid', 'actorName', 'action', 'details', 'targetChildId', 'timestampMs', 'createdAt']) &&
+          validTimestamp(incoming().createdAt) &&
+          isValidAuditLog(incoming());
+
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(logId);
+      }
+
+      // ---- AI Insights ----
+      match /aiInsights/{insightId} {
+        allow get: if isParentOrGuardian(userId) && isValidId(insightId);
+        allow list: if isParentOrGuardian(userId);
+
+        allow create: if isParentOrGuardian(userId) && isValidId(insightId) &&
+          incoming().userId == userId &&
+          incoming().keys().hasAll(['userId', 'childId', 'reportType', 'summary', 'riskLevel', 'recommendations', 'generatedAtMs', 'createdAt']) &&
+          incoming().keys().hasOnly(['userId', 'childId', 'reportType', 'summary', 'riskLevel', 'cyberbullyingNote', 'recommendations', 'generatedAtMs', 'createdAt']) &&
+          validTimestamp(incoming().createdAt) &&
+          isValidAiInsight(incoming());
+
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(insightId);
+      }
+
+      // ---- Authorized Guardians (Multi-Guardian Shared Access) ----
+      match /guardians/{guardianId} {
+        allow get: if (isParentOrGuardian(userId) || (isSignedIn() && guardianId == request.auth.uid)) && isValidId(guardianId);
+        allow list: if isParentOrGuardian(userId);
+
+        allow create: if isValidId(guardianId) &&
+          incoming().userId == userId &&
+          incoming().keys().hasAll(['userId', 'displayName', 'email', 'roleLabel', 'addedAtMs', 'createdAt']) &&
+          incoming().keys().hasOnly([
+            'userId', 'displayName', 'email', 'roleLabel', 'permissionsSummary',
+            'guardianUid', 'inviteCode', 'status', 'addedAtMs', 'createdAt'
+          ]) &&
+          validTimestamp(incoming().createdAt) &&
+          isValidGuardianMember(incoming()) &&
+          (
+            isOwner(userId) ||
+            (
+              isSignedIn() &&
+              guardianId == request.auth.uid &&
+              incoming().guardianUid == request.auth.uid &&
+              incoming().status == 'ACTIVE' &&
+              ('inviteCode' in incoming()) &&
+              incoming().inviteCode is string &&
+              incoming().inviteCode.matches('^[A-Z0-9]{6}$') &&
+              exists(/databases/$(database)/documents/guardianInvites/$(incoming().inviteCode)) &&
+              get(/databases/$(database)/documents/guardianInvites/$(incoming().inviteCode)).data.ownerId == userId &&
+              get(/databases/$(database)/documents/guardianInvites/$(incoming().inviteCode)).data.used == true &&
+              get(/databases/$(database)/documents/guardianInvites/$(incoming().inviteCode)).data.claimedByUid == request.auth.uid &&
+              request.time.toMillis() <= get(/databases/$(database)/documents/guardianInvites/$(incoming().inviteCode)).data.expiresAtMs
+            )
+          );
+
+        allow update: if isOwner(userId) && isValidId(guardianId) &&
+          isValidGuardianMember(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName', 'email', 'roleLabel', 'permissionsSummary', 'guardianUid', 'inviteCode', 'status'
+          ]);
+
+        allow delete: if (isOwner(userId) || (isSignedIn() && guardianId == request.auth.uid)) && isValidId(guardianId);
+      }
+    }
+
+    // ---- Temporary Pairing Codes (Child Device) ----
+    match /pairingCodes/{code} {
+      allow get: if isSignedIn() && code.matches('^[A-Z0-9]{6}$');
+      allow list: if isSignedIn() && isParentOrGuardian(resource.data.ownerId);
+
+      allow create: if isSignedIn() && code.matches('^[A-Z0-9]{6}$') &&
+        isParentOrGuardian(incoming().ownerId) &&
+        incoming().used == false &&
+        incoming().keys().hasAll(['ownerId', 'childId', 'childName', 'expiresAtMs', 'used', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['ownerId', 'childId', 'childName', 'familyLabel', 'expiresAtMs', 'used', 'claimedByUid', 'childDeviceModel', 'createdAt', 'updatedAt']) &&
+        validTimestamp(incoming().createdAt) &&
+        validTimestamp(incoming().updatedAt) &&
+        isValidPairingCode(incoming());
+
+      allow update: if isSignedIn() && code.matches('^[A-Z0-9]{6}$') &&
+        isValidPairingCode(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().childId == existing().childId &&
+        incoming().createdAt == existing().createdAt &&
+        validTimestamp(incoming().updatedAt) &&
+        (
+          (isParentOrGuardian(existing().ownerId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['used', 'expiresAtMs', 'claimedByUid', 'childDeviceModel', 'updatedAt'])) ||
+          (existing().used == false &&
+            incoming().used == true &&
+            incoming().claimedByUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['used', 'claimedByUid', 'childDeviceModel', 'updatedAt']))
+        );
+
+      allow delete: if isSignedIn() && code.matches('^[A-Z0-9]{6}$') && isOwner(existing().ownerId);
+    }
+
+    // ---- Temporary Guardian Invite Codes (Co-Guardian Shared Access) ----
+    match /guardianInvites/{code} {
+      allow get: if isSignedIn() && code.matches('^[A-Z0-9]{6}$');
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isSignedIn() && code.matches('^[A-Z0-9]{6}$') &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().used == false &&
+        incoming().keys().hasAll(['ownerId', 'familyLabel', 'roleLabel', 'expiresAtMs', 'used', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly([
+          'ownerId', 'familyLabel', 'roleLabel', 'invitedEmail',
+          'expiresAtMs', 'used', 'claimedByUid', 'claimedByName', 'claimedByEmail',
+          'createdAt', 'updatedAt'
+        ]) &&
+        validTimestamp(incoming().createdAt) &&
+        validTimestamp(incoming().updatedAt) &&
+        isValidGuardianInvite(incoming());
+
+      allow update: if isSignedIn() && code.matches('^[A-Z0-9]{6}$') &&
+        isValidGuardianInvite(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        validTimestamp(incoming().updatedAt) &&
+        (
+          (existing().ownerId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['used', 'expiresAtMs', 'roleLabel', 'updatedAt'])) ||
+          (existing().used == false &&
+            existing().ownerId != request.auth.uid &&
+            incoming().used == true &&
+            incoming().claimedByUid == request.auth.uid &&
+            request.time.toMillis() <= existing().expiresAtMs &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['used', 'claimedByUid', 'claimedByName', 'claimedByEmail', 'updatedAt']))
+        );
+
+      allow delete: if isSignedIn() && code.matches('^[A-Z0-9]{6}$') && existing().ownerId == request.auth.uid;
+    }
+
+    // ---- Billing Subscriptions (Individual 200 MZN / 30 days, isolated from free trial & manual admin activation) ----
+    match /billingSubscriptions/{userId} {
+      // Billing service, verified Google admin, or owning Google client can read single doc.
+      // Clients cannot list other customers' subscriptions.
+      allow get: if (isBillingService() || isAdmin() || isOwner(userId)) && isValidId(userId);
+      allow list: if isBillingService() || isAdmin();
+
+      // Strictly restricted to the dedicated billing technical UID and individual_200mzn_30d (200 MZN / 30 days).
+      allow create: if isBillingService() && isValidId(userId) &&
+        incoming().userId == userId &&
+        incoming().keys().hasAll([
+          'userId', 'planId', 'amountMzn', 'currency', 'durationDays', 'status',
+          'currentPeriodStartMs', 'paidUntilMs', 'updatedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'userId', 'planId', 'amountMzn', 'currency', 'durationDays', 'status',
+          'currentPeriodStartMs', 'paidUntilMs', 'lastOrderId', 'paymentMethod',
+          'notes', 'cancelledAtMs', 'updatedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        validTimestamp(incoming().createdAt) &&
+        validTimestamp(incoming().updatedAt) &&
+        isValidBillingSubscription(incoming()) &&
+        (
+          (incoming().status == 'PENDING' && incoming().paidUntilMs == incoming().currentPeriodStartMs) ||
+          (incoming().status == 'ACTIVE' && incoming().paidUntilMs == incoming().currentPeriodStartMs + billingPeriodMs())
+        );
+
+      allow update: if isBillingService() && isValidId(userId) &&
+        isValidBillingSubscription(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().planId == existing().planId &&
+        incoming().amountMzn == existing().amountMzn &&
+        incoming().currency == existing().currency &&
+        incoming().durationDays == existing().durationDays &&
+        incoming().createdAt == existing().createdAt &&
+        validTimestamp(incoming().updatedAt) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'currentPeriodStartMs', 'paidUntilMs', 'lastOrderId',
+          'paymentMethod', 'notes', 'cancelledAtMs', 'updatedByUid', 'updatedAt'
+        ]) &&
+        (
+          incoming().paidUntilMs == existing().paidUntilMs ||
+          (incoming().status == 'ACTIVE' && incoming().paidUntilMs == incoming().currentPeriodStartMs + billingPeriodMs()) ||
+          (incoming().status == 'ACTIVE' && existing().status == 'ACTIVE' && incoming().paidUntilMs == existing().paidUntilMs + billingPeriodMs())
+        );
+
+      // Financial validity records are never deleted.
+      allow delete: if false;
+    }
+
+    // ---- Billing Orders (Individual 200 MZN / 30 days payment records) ----
+    match /billingOrders/{orderId} {
+      // Billing service, verified Google admin, or owning Google client can read own records only.
+      // list rule avoids get()/exists() so client queries with where('userId', '==', uid) succeed.
+      allow get: if (isBillingService() || isAdmin() || (isClientUser() && resource.data.userId == request.auth.uid)) && isValidId(orderId);
+      allow list: if isBillingService() || isAdmin() || (isClientUser() && resource.data.userId == request.auth.uid);
+
+      allow create: if isBillingService() && isValidId(orderId) &&
+        incoming().orderId == orderId &&
+        incoming().status in ['PENDING', 'PAID', 'FAILED', 'CANCELLED'] &&
+        (
+          !(incoming().status in ['PENDING', 'PAID']) ||
+          isEligibleBillingParent(incoming().userId)
+        ) &&
+        incoming().keys().hasAll([
+          'orderId', 'userId', 'planId', 'amountMzn', 'currency', 'durationDays',
+          'status', 'provider', 'createdByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'orderId', 'userId', 'planId', 'amountMzn', 'currency', 'durationDays',
+          'status', 'provider', 'externalReference', 'paidAtMs', 'periodStartMs',
+          'periodEndMs', 'failureReason', 'createdByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        validTimestamp(incoming().createdAt) &&
+        validTimestamp(incoming().updatedAt) &&
+        isValidBillingOrder(incoming());
+
+      allow update: if isBillingService() && isValidId(orderId) &&
+        isValidBillingOrder(incoming()) &&
+        incoming().orderId == existing().orderId &&
+        incoming().userId == existing().userId &&
+        incoming().planId == existing().planId &&
+        incoming().amountMzn == existing().amountMzn &&
+        incoming().currency == existing().currency &&
+        incoming().durationDays == existing().durationDays &&
+        incoming().provider == existing().provider &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt &&
+        validTimestamp(incoming().updatedAt) &&
+        isValidBillingOrderTransition(existing().status, incoming().status) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'externalReference', 'paidAtMs', 'periodStartMs',
+          'periodEndMs', 'failureReason', 'updatedAt'
+        ]);
+
+      // Payment audit records are immutable and cannot be deleted.
+      allow delete: if false;
+    }
+
+    // ---- Device Trial Anti-Abuse Lock ----
+    // Keyed by SHA-256 hash of Android's app-scoped ANDROID_ID (survives sign-out, clear data, and reinstall).
+    match /deviceTrials/{deviceHash} {
+      allow get: if isClientUser() && isValidDeviceHash(deviceHash);
+      allow list: if isAdmin();
+
+      allow create: if isClientUser() && isValidDeviceHash(deviceHash) &&
+        incoming().keys().hasAll(['deviceHash', 'firstUserId', 'trialStartedAtMs', 'trialEndsAtMs', 'createdAt']) &&
+        incoming().keys().hasOnly(['deviceHash', 'firstUserId', 'trialStartedAtMs', 'trialEndsAtMs', 'createdAt']) &&
+        incoming().deviceHash == deviceHash &&
+        incoming().firstUserId == request.auth.uid &&
+        incoming().trialStartedAtMs is int &&
+        incoming().trialEndsAtMs is int &&
+        validTimestamp(incoming().createdAt) &&
+        (
+          (
+            incoming().trialStartedAtMs >= request.time.toMillis() - 300000 &&
+            incoming().trialStartedAtMs <= request.time.toMillis() + 60000 &&
+            incoming().trialEndsAtMs == incoming().trialStartedAtMs + 432000000
+          ) ||
+          (
+            exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+            ('trialStartedAtMs' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data) &&
+            ('trialEndsAtMs' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data) &&
+            incoming().trialStartedAtMs == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.trialStartedAtMs &&
+            incoming().trialEndsAtMs == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.trialEndsAtMs
+          )
+        );
+
+      // Immutable once claimed; only admin can reset a device trial for support.
+      allow update: if false;
+      allow delete: if isAdmin() && isValidDeviceHash(deviceHash);
+    }
+  }
+}
