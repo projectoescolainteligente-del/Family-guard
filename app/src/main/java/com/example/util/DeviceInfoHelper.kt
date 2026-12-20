@@ -16,6 +16,7 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -32,6 +33,30 @@ object DeviceInfoHelper {
         val model = Build.MODEL.orEmpty()
         return if (model.startsWith(manufacturer, ignoreCase = true)) model else "$manufacturer $model".trim()
             .ifBlank { "Android" }
+    }
+
+    /**
+     * Returns a privacy-preserving 64-char SHA-256 hex digest identifying this device for
+     * anti-abuse enforcement of the 5-day free trial. Uses Android's app-scoped ANDROID_ID
+     * (no dangerous permissions, survives sign-out, app data clear, and reinstall on the same
+     * signing key). Raw ANDROID_ID is never transmitted or stored.
+     */
+    fun getTrialDeviceHash(context: Context): String {
+        val rawId = try {
+            Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID)
+                ?.trim()
+                ?.takeIf { it.isNotBlank() && it != "9774d56d682e549c" }
+        } catch (_: Exception) {
+            null
+        }
+        val seed = if (!rawId.isNullOrBlank()) {
+            "family_guard_trial_v1:$rawId"
+        } else {
+            "family_guard_trial_v1_fallback:${Build.MANUFACTURER}:${Build.MODEL}:${Build.BRAND}:${Build.FINGERPRINT}"
+        }
+        return MessageDigest.getInstance("SHA-256")
+            .digest(seed.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
     }
 
     fun getBatterySnapshot(context: Context): BatterySnapshot {
@@ -133,5 +158,9 @@ object DeviceInfoHelper {
         val h = minutes / 60
         val m = minutes % 60
         return if (h > 0) "${h}h ${m}m" else "${m}m"
+    }
+
+    fun formatDailyLimit(minutes: Int): String {
+        return if (minutes <= 0) "Sem limite" else formatDuration(minutes)
     }
 }

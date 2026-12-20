@@ -145,7 +145,7 @@ class ParentalAiRepository {
         val prompt = """
             Tipo de análise: ${reportType.labelPt}
             Perfil: ${child.name} (${child.age?.let { "$it anos" } ?: "idade não definida"})
-            Tempo de ecrã hoje: ${child.dailyScreenTimeMinutes} min (limite diário: ${child.dailyLimitMinutes} min)
+            Tempo de ecrã hoje: ${child.dailyScreenTimeMinutes} min (${if (child.dailyLimitMinutes > 0) "limite diário: ${child.dailyLimitMinutes} min" else "sem limite diário"})
             Horário de estudo: ${child.studySchedule}
             Horário de descanso: ${child.bedtimeSchedule}
             Bateria actual: ${child.batteryPercent}%

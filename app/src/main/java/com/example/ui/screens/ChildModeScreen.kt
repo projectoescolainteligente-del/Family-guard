@@ -39,6 +39,8 @@ import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SupervisorAccount
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -49,7 +51,9 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -79,6 +83,7 @@ import com.example.data.model.AuditLog
 import com.example.data.model.ChildProfile
 import com.example.security.ChildLockHelper
 import com.example.ui.components.EmergencyButton
+import com.example.ui.components.FamilyGuardLogoMark
 import com.example.ui.components.HeroBrandHeader
 import com.example.ui.components.PremiumCard
 import com.example.ui.components.PrimaryButton
@@ -93,6 +98,7 @@ import com.example.ui.theme.WarningAmber
 import com.example.util.CallLogHelper
 import com.example.util.DeviceInfoHelper
 import com.example.util.LocationHelper
+import com.example.util.UsageStatsHelper
 
 @Composable
 fun ChildModeScreen(
@@ -104,6 +110,8 @@ fun ChildModeScreen(
     onClaimPairingCode: (String) -> Unit,
     onTriggerSos: () -> Unit,
     onSyncCallLogs: () -> Unit,
+    onSyncTelemetry: () -> Unit,
+    onToggleAutoLocationSync: (Boolean) -> Unit,
     onSwitchToParentMode: () -> Unit,
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier
@@ -154,12 +162,15 @@ fun ChildModeScreen(
         ChildUnlockedPanelScreen(
             prefs = prefs,
             activeChild = activeChild,
+            unlockPasswordHash = unlockPasswordHash,
             auditLogs = auditLogs,
             isBusy = isBusy,
             onLockNow = { isUnlocked = false },
             onOpenPairing = { showClaimDialog = true },
             onTriggerSos = onTriggerSos,
             onSyncCallLogs = onSyncCallLogs,
+            onSyncTelemetry = onSyncTelemetry,
+            onToggleAutoLocationSync = onToggleAutoLocationSync,
             onSwitchToParentMode = onSwitchToParentMode,
             onSignOut = onSignOut,
             modifier = modifier
@@ -204,11 +215,7 @@ private fun ChildLockedPasswordScreen(
 
     Box(
         modifier = modifier
-            .background(
-                Brush.verticalGradient(
-                    listOf(DeepNavy, Color(0xFF172554), Color(0xFF090E1A))
-                )
-            )
+            .background(DeepNavy)
             .padding(horizontal = 24.dp, vertical = 28.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -222,16 +229,16 @@ private fun ChildLockedPasswordScreen(
         ) {
             Box(
                 modifier = Modifier
-                    .size(88.dp)
+                    .size(76.dp)
                     .clip(CircleShape)
-                    .background(ElectricBlue.copy(alpha = 0.22f)),
+                    .background(ElectricBlue),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Shield,
-                    contentDescription = "Dispositivo protegido",
-                    tint = ElectricBlueBright,
-                    modifier = Modifier.size(44.dp)
+                FamilyGuardLogoMark(
+                    size = 42.dp,
+                    outlined = true,
+                    shieldColor = PureWhite,
+                    figureColor = PureWhite
                 )
             }
 
@@ -387,6 +394,8 @@ private fun ChildUnpairedSetupScreen(
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var showSwitchConfirm by remember { mutableStateOf(false) }
+
     Column(
         modifier = modifier
             .verticalScroll(rememberScrollState())
@@ -425,7 +434,7 @@ private fun ChildUnpairedSetupScreen(
 
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedButton(
-                onClick = onSwitchToParentMode,
+                onClick = { showSwitchConfirm = true },
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .weight(1f)
@@ -449,30 +458,80 @@ private fun ChildUnpairedSetupScreen(
             }
         }
     }
+
+    if (showSwitchConfirm) {
+        AlertDialog(
+            onDismissRequest = { showSwitchConfirm = false },
+            title = { Text("Aceder ao Modo Pai?") },
+            text = {
+                Text("O Modo Pai e o acesso às notificações são exclusivos do encarregado. Deseja mudar para o Modo Pai neste dispositivo?")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showSwitchConfirm = false
+                        onSwitchToParentMode()
+                    },
+                    modifier = Modifier.testTag("confirm_switch_parent_button")
+                ) {
+                    Text("Sim, sou encarregado")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSwitchConfirm = false }) {
+                    Text("Cancelar")
+                }
+            }
+        )
+    }
 }
 
 @Composable
 private fun ChildUnlockedPanelScreen(
     prefs: LocalPrefsState,
     activeChild: ChildProfile?,
+    unlockPasswordHash: String?,
     auditLogs: List<AuditLog>,
     isBusy: Boolean,
     onLockNow: () -> Unit,
     onOpenPairing: () -> Unit,
     onTriggerSos: () -> Unit,
     onSyncCallLogs: () -> Unit,
+    onSyncTelemetry: () -> Unit,
+    onToggleAutoLocationSync: (Boolean) -> Unit,
     onSwitchToParentMode: () -> Unit,
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val hasLocation = LocationHelper.hasLocationPermission(context)
-    val hasNotifAccess = DeviceInfoHelper.isNotificationListenerEnabled(context)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var hasLocation by remember { mutableStateOf(LocationHelper.hasLocationPermission(context)) }
+    var hasNotifAccess by remember { mutableStateOf(DeviceInfoHelper.isNotificationListenerEnabled(context)) }
+    var hasUsageStats by remember { mutableStateOf(UsageStatsHelper.hasUsageStatsPermission(context)) }
     var hasCallLog by remember { mutableStateOf(CallLogHelper.hasCallLogPermission(context)) }
+    var showParentAuthDialog by remember { mutableStateOf(false) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasLocation = LocationHelper.hasLocationPermission(context)
+                hasNotifAccess = DeviceInfoHelper.isNotificationListenerEnabled(context)
+                hasUsageStats = UsageStatsHelper.hasUsageStatsPermission(context)
+                hasCallLog = CallLogHelper.hasCallLogPermission(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val locationLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
-    ) { _ -> }
+    ) { _ ->
+        hasLocation = LocationHelper.hasLocationPermission(context)
+        if (hasLocation) {
+            onSyncTelemetry()
+        }
+    }
 
     val callLogLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -553,7 +612,11 @@ private fun ChildUnlockedPanelScreen(
                     )
                 }
                 Text(
-                    text = "Tempo hoje: ${DeviceInfoHelper.formatDuration(activeChild?.dailyScreenTimeMinutes ?: 0)} de ${DeviceInfoHelper.formatDuration(activeChild?.dailyLimitMinutes ?: 180)}",
+                    text = if ((activeChild?.dailyLimitMinutes ?: 180) > 0) {
+                        "Tempo hoje: ${DeviceInfoHelper.formatDuration(activeChild?.dailyScreenTimeMinutes ?: 0)} de ${DeviceInfoHelper.formatDuration(activeChild?.dailyLimitMinutes ?: 180)}"
+                    } else {
+                        "Tempo hoje: ${DeviceInfoHelper.formatDuration(activeChild?.dailyScreenTimeMinutes ?: 0)} • Sem limite diário"
+                    },
                     style = MaterialTheme.typography.bodyMedium
                 )
                 Text(
@@ -572,6 +635,11 @@ private fun ChildUnlockedPanelScreen(
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold
                 )
+                Text(
+                    "As notificações não ficam acessíveis no Modo Filho — apenas no Modo Pai.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 ChildPermissionRow(
                     icon = Icons.Rounded.LocationOn,
                     label = "Localização GPS",
@@ -588,11 +656,49 @@ private fun ChildUnlockedPanelScreen(
                     }
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "Localização periódica",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            "Actualiza automaticamente a localização em segundo plano (a cada 15 min) quando o GPS está autorizado.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Switch(
+                        checked = prefs.autoLocationSyncEnabled,
+                        onCheckedChange = onToggleAutoLocationSync,
+                        modifier = Modifier.testTag("child_auto_location_switch")
+                    )
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
+                ChildPermissionRow(
+                    icon = Icons.Rounded.Schedule,
+                    label = "Estatísticas de tempo de ecrã",
+                    isActive = hasUsageStats,
+                    activeLabel = "Activa",
+                    actionLabel = if (hasUsageStats) "Sincronizar" else "Permitir",
+                    buttonTestTag = "child_usage_stats_permission_button",
+                    onAction = {
+                        if (hasUsageStats) onSyncTelemetry()
+                        else UsageStatsHelper.openUsageStatsSettings(context)
+                    }
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
                 ChildPermissionRow(
                     icon = Icons.Rounded.Notifications,
-                    label = "Notificações de mensagens",
+                    label = "Partilha de notificações (só no Modo Pai)",
                     isActive = hasNotifAccess,
-                    activeLabel = "Activa",
+                    activeLabel = "A partilhar",
                     actionLabel = if (hasNotifAccess) "Gerir" else "Permitir",
                     onAction = { DeviceInfoHelper.openNotificationListenerSettings(context) }
                 )
@@ -645,7 +751,7 @@ private fun ChildUnlockedPanelScreen(
 
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedButton(
-                onClick = onSwitchToParentMode,
+                onClick = { showParentAuthDialog = true },
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .weight(1f)
@@ -665,6 +771,103 @@ private fun ChildUnlockedPanelScreen(
         }
         Spacer(Modifier.height(14.dp))
     }
+
+    if (showParentAuthDialog) {
+        ConfirmParentSwitchDialog(
+            hasConfiguredPassword = !unlockPasswordHash.isNullOrBlank(),
+            onVerifyPassword = { input -> ChildLockHelper.verifyPassword(input, unlockPasswordHash) },
+            onConfirmed = {
+                showParentAuthDialog = false
+                onSwitchToParentMode()
+            },
+            onDismiss = { showParentAuthDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun ConfirmParentSwitchDialog(
+    hasConfiguredPassword: Boolean,
+    onVerifyPassword: (String) -> Boolean,
+    onConfirmed: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var password by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
+    var errorText by remember { mutableStateOf<String?>(null) }
+
+    val tryConfirm = {
+        if (!hasConfiguredPassword) {
+            onConfirmed()
+        } else if (onVerifyPassword(password)) {
+            onConfirmed()
+        } else {
+            errorText = "Senha incorrecta. Tente novamente."
+            password = ""
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Confirmar acesso ao Modo Pai") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = if (hasConfiguredPassword) {
+                        "Para aceder ao Modo Pai e às notificações, confirme a senha definida pelo encarregado."
+                    } else {
+                        "O Modo Pai e as notificações são exclusivos do encarregado. Pretende continuar?"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (hasConfiguredPassword) {
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = {
+                            password = it.take(24)
+                            if (errorText != null) errorText = null
+                        },
+                        label = { Text("Senha do encarregado") },
+                        singleLine = true,
+                        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(onDone = { tryConfirm() }),
+                        trailingIcon = {
+                            IconButton(onClick = { showPassword = !showPassword }) {
+                                Icon(
+                                    imageVector = if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = if (showPassword) "Ocultar senha" else "Mostrar senha"
+                                )
+                            }
+                        },
+                        isError = errorText != null,
+                        supportingText = errorText?.let { msg -> { Text(msg) } },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("confirm_parent_password_input")
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = tryConfirm,
+                enabled = !hasConfiguredPassword || password.isNotBlank(),
+                modifier = Modifier.testTag("confirm_switch_parent_button")
+            ) {
+                Text("Confirmar")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancelar")
+            }
+        }
+    )
 }
 
 @Composable

@@ -4,6 +4,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -23,10 +24,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Emergency
-import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -36,6 +37,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -43,8 +45,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -59,30 +62,29 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.BillingPaymentMethod
-import com.example.ui.theme.AlertRed
-import com.example.ui.theme.AlertRedDeep
-import com.example.ui.theme.DeepNavy
-import com.example.ui.theme.ElectricBlue
+import com.example.ui.theme.BrandTeal
+import com.example.ui.theme.BrandTealPressed
 import com.example.ui.theme.EmolaAccent
 import com.example.ui.theme.MkeshAccent
 import com.example.ui.theme.MpesaAccent
 import com.example.ui.theme.PureWhite
-import com.example.ui.theme.SafeEmerald
-import com.example.ui.theme.SkyGlow
+import com.example.ui.theme.SafeGreen
+import com.example.ui.theme.SoftMint
+import com.example.ui.theme.SosRed
 import com.example.ui.theme.WarningAmber
 
 /**
- * Centralized Family Guard elevated surface card with 16-24dp corners,
- * crisp hairline border, and soft elevation balanced for light and dark themes.
+ * Restrained native Android surface card: flat (0dp elevation), crisp 1dp hairline border,
+ * modest corner radius (12-14dp) aligned with the official Family Guard references.
  */
 @Composable
 fun PremiumCard(
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = 20.dp,
+    cornerRadius: Dp = 14.dp,
     containerColor: Color = MaterialTheme.colorScheme.surface,
-    borderColor: Color = MaterialTheme.colorScheme.outline.copy(alpha = 0.65f),
+    borderColor: Color = MaterialTheme.colorScheme.outline,
     borderWidth: Dp = 1.dp,
-    elevation: Dp = 2.dp,
+    elevation: Dp = 0.dp,
     onClick: (() -> Unit)? = null,
     contentPadding: PaddingValues = PaddingValues(16.dp),
     content: @Composable ColumnScope.() -> Unit
@@ -100,7 +102,7 @@ fun PremiumCard(
         modifier = cardModifier,
         shape = shape,
         colors = CardDefaults.cardColors(containerColor = containerColor),
-        border = BorderStroke(borderWidth, borderColor),
+        border = if (borderWidth > 0.dp) BorderStroke(borderWidth, borderColor) else null,
         elevation = CardDefaults.cardElevation(defaultElevation = elevation)
     ) {
         Column(
@@ -113,8 +115,7 @@ fun PremiumCard(
 }
 
 /**
- * Primary action CTA with 52dp accessible height, rounded 16dp shape,
- * optional leading icon, and lightweight loading indicator.
+ * Flat primary action button matching the Family Guard reference designs (#086E6F, 12dp radius).
  */
 @Composable
 fun PrimaryButton(
@@ -130,7 +131,7 @@ fun PrimaryButton(
     Button(
         onClick = onClick,
         enabled = enabled && !isLoading,
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(12.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = containerColor,
             contentColor = contentColor,
@@ -138,13 +139,13 @@ fun PrimaryButton(
             disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant
         ),
         elevation = ButtonDefaults.buttonElevation(
-            defaultElevation = 2.dp,
+            defaultElevation = 0.dp,
             pressedElevation = 0.dp,
             disabledElevation = 0.dp
         ),
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 52.dp)
+            .heightIn(min = 50.dp)
     ) {
         if (isLoading) {
             CircularProgressIndicator(
@@ -164,7 +165,7 @@ fun PrimaryButton(
         Text(
             text = text,
             style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.Bold,
+            fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
@@ -172,7 +173,270 @@ fun PrimaryButton(
 }
 
 /**
- * Unified semantic pill badge used across dashboards, alerts, permissions, and billing.
+ * High-contrast outlined SOS action matching the official Home reference (white fill, #C63842 stroke & label).
+ */
+@Composable
+fun OutlinedSosButton(
+    text: String = "SOS",
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
+) {
+    OutlinedButton(
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.5.dp, SosRed),
+        colors = ButtonDefaults.outlinedButtonColors(
+            containerColor = MaterialTheme.colorScheme.surface,
+            contentColor = SosRed
+        ),
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .testTag("home_sos_button")
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Emergency,
+            contentDescription = null,
+            tint = SosRed,
+            modifier = Modifier.size(22.dp)
+        )
+        Spacer(Modifier.width(10.dp))
+        Text(
+            text = text,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = SosRed,
+            letterSpacing = 0.8.sp
+        )
+    }
+}
+
+/**
+ * Crisp initials avatar with optional online status dot. Never displays fake stock photos.
+ */
+@Composable
+fun FamilyMemberAvatar(
+    name: String,
+    modifier: Modifier = Modifier,
+    size: Dp = 48.dp,
+    showStatusDot: Boolean = false,
+    isOnline: Boolean = false
+) {
+    val initials = name.trim()
+        .split(" ")
+        .filter { it.isNotBlank() }
+        .take(2)
+        .joinToString("") { it.first().uppercase() }
+        .ifBlank { "FG" }
+
+    Box(modifier = modifier.size(size)) {
+        Box(
+            modifier = Modifier
+                .size(size)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.primaryContainer)
+                .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.2f), CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = initials,
+                style = if (size >= 52.dp) MaterialTheme.typography.titleMedium else MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                fontWeight = FontWeight.Bold
+            )
+        }
+        if (showStatusDot) {
+            Box(
+                modifier = Modifier
+                    .size(13.dp)
+                    .align(Alignment.BottomEnd)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surface)
+                    .padding(2.dp)
+                    .clip(CircleShape)
+                    .background(if (isOnline) SafeGreen else SosRed)
+            )
+        }
+    }
+}
+
+/**
+ * Clean flat navigation list row matching Reference Image 1 (Controlo parental).
+ */
+@Composable
+fun CleanSettingsRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    statusText: String? = null,
+    statusColor: Color = SafeGreen,
+    iconTint: Color = MaterialTheme.colorScheme.onSurface
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 64.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = iconTint,
+            modifier = Modifier.size(22.dp)
+        )
+        Spacer(Modifier.width(14.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (!statusText.isNullOrBlank()) {
+            Spacer(Modifier.width(8.dp))
+            StatusBadge(
+                text = statusText,
+                color = statusColor,
+                leadingDot = false
+            )
+        }
+        Spacer(Modifier.width(6.dp))
+        Icon(
+            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(20.dp)
+        )
+    }
+}
+
+/**
+ * Crisp vertical bar chart matching Reference Image 1 (Tempo de ecrã).
+ * Renders real minutes per day; never fabricates historical bars when absent.
+ */
+@Composable
+fun WeeklyScreenTimeChart(
+    dayLabels: List<String>,
+    dayMinutes: List<Int>,
+    todayIndex: Int,
+    modifier: Modifier = Modifier
+) {
+    val maxMinutes = dayMinutes.maxOrNull()?.coerceAtLeast(60) ?: 240
+    val maxHours = ((maxMinutes + 59) / 60).coerceAtLeast(4)
+    val scaleMaxMinutes = (maxHours * 60).toFloat()
+
+    val barColor = MaterialTheme.colorScheme.primary
+    val todayBarColor = BrandTeal
+    val gridColor = MaterialTheme.colorScheme.outline
+    val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(172.dp),
+        verticalAlignment = Alignment.Bottom
+    ) {
+        // Y-axis hour labels
+        Column(
+            modifier = Modifier
+                .padding(end = 8.dp, bottom = 24.dp)
+                .height(140.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+            horizontalAlignment = Alignment.End
+        ) {
+            val step = if (maxHours <= 4) 1 else (maxHours + 3) / 4
+            val ticks = listOf(maxHours, (maxHours - step).coerceAtLeast(0), (maxHours - step * 2).coerceAtLeast(0), (maxHours - step * 3).coerceAtLeast(0), 0)
+                .distinct()
+            ticks.forEach { h ->
+                Text(
+                    text = "$h h",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = labelColor
+                )
+            }
+        }
+
+        Column(modifier = Modifier.weight(1f)) {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(140.dp)
+            ) {
+                val chartW = size.width
+                val chartH = size.height
+                val lineCount = 4
+                for (i in 0..lineCount) {
+                    val y = chartH * (i.toFloat() / lineCount.toFloat())
+                    drawLine(
+                        color = gridColor,
+                        start = Offset(0f, y),
+                        end = Offset(chartW, y),
+                        strokeWidth = 1.dp.toPx()
+                    )
+                }
+
+                val count = dayMinutes.size.coerceAtLeast(1)
+                val slotW = chartW / count
+                val barW = (slotW * 0.62f).coerceAtMost(32.dp.toPx())
+
+                dayMinutes.forEachIndexed { idx, mins ->
+                    val frac = (mins.toFloat() / scaleMaxMinutes).coerceIn(0f, 1f)
+                    if (frac > 0f) {
+                        val barH = (chartH * frac).coerceAtLeast(4.dp.toPx())
+                        val left = idx * slotW + (slotW - barW) / 2f
+                        drawRoundRect(
+                            color = if (idx == todayIndex) todayBarColor else barColor.copy(alpha = 0.42f),
+                            topLeft = Offset(left, chartH - barH),
+                            size = Size(barW, barH),
+                            cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+                        )
+                    } else {
+                        val left = idx * slotW + (slotW - barW) / 2f
+                        drawRoundRect(
+                            color = gridColor.copy(alpha = 0.6f),
+                            topLeft = Offset(left, chartH - 2.dp.toPx()),
+                            size = Size(barW, 2.dp.toPx()),
+                            cornerRadius = CornerRadius(1.dp.toPx(), 1.dp.toPx())
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(6.dp))
+            Row(modifier = Modifier.fillMaxWidth()) {
+                dayLabels.forEachIndexed { idx, label ->
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (idx == todayIndex) FontWeight.Bold else FontWeight.Normal,
+                        color = if (idx == todayIndex) MaterialTheme.colorScheme.onSurface else labelColor,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Restrained semantic status badge with soft tint fill and zero heavy shadows.
  */
 @Composable
 fun StatusBadge(
@@ -183,9 +447,8 @@ fun StatusBadge(
     icon: ImageVector? = null
 ) {
     Surface(
-        color = color.copy(alpha = 0.13f),
+        color = color.copy(alpha = 0.14f),
         shape = RoundedCornerShape(50.dp),
-        border = BorderStroke(1.dp, color.copy(alpha = 0.34f)),
         modifier = modifier
     ) {
         Row(
@@ -221,8 +484,7 @@ fun StatusBadge(
 }
 
 /**
- * Commercial subscription hero card showcasing the individual 100 MT / 30 days plan,
- * 5-day free trial, animated remaining validity progress bar, and manual admin separation.
+ * Commercial subscription hero card in solid BrandTeal (#086E6F) — zero generic gradients.
  */
 @Composable
 fun SubscriptionCard(
@@ -234,29 +496,26 @@ fun SubscriptionCard(
     progressColor: Color,
     isCoGuardian: Boolean,
     modifier: Modifier = Modifier,
-    priceLabel: String = "100 MT",
+    priceLabel: String = "200 MZN",
     periodLabel: String = "30 dias",
     trialSummary: String = "Teste gratuito de 5 dias"
 ) {
     val animatedProgress by animateFloatAsState(
         targetValue = progressFraction.coerceIn(0f, 1f),
-        animationSpec = tween(durationMillis = 450),
+        animationSpec = tween(durationMillis = 400),
         label = "subscription_progress"
     )
 
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .shadow(elevation = 6.dp, shape = RoundedCornerShape(24.dp), ambientColor = DeepNavy.copy(alpha = 0.25f))
-            .clip(RoundedCornerShape(24.dp))
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(DeepNavy, Color(0xFF172554), ElectricBlue)
-                )
-            )
-            .padding(20.dp)
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = BrandTeal,
+        shadowElevation = 0.dp
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -264,27 +523,19 @@ fun SubscriptionCard(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color.White.copy(alpha = 0.16f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Shield,
-                            contentDescription = null,
-                            tint = PureWhite,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
+                    FamilyGuardLogoMark(
+                        size = 30.dp,
+                        outlined = true,
+                        shieldColor = PureWhite,
+                        figureColor = PureWhite
+                    )
                     Column {
                         Text(
                             text = "Plano Individual",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = Color.White.copy(alpha = 0.8f)
+                            style = MaterialTheme.typography.labelSmall,
+                            color = PureWhite.copy(alpha = 0.8f)
                         )
                         Text(
                             text = "Family Guard",
@@ -295,9 +546,9 @@ fun SubscriptionCard(
                     }
                 }
                 Surface(
-                    color = Color.White.copy(alpha = 0.16f),
+                    color = PureWhite.copy(alpha = 0.16f),
                     shape = RoundedCornerShape(50.dp),
-                    border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.65f))
+                    border = BorderStroke(1.dp, PureWhite.copy(alpha = 0.35f))
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -327,15 +578,15 @@ fun SubscriptionCard(
             ) {
                 Text(
                     text = priceLabel,
-                    style = MaterialTheme.typography.displayMedium.copy(fontSize = 34.sp),
+                    style = MaterialTheme.typography.displayMedium.copy(fontSize = 32.sp),
                     color = PureWhite,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
                     text = "/ $periodLabel",
                     style = MaterialTheme.typography.bodyLarge,
-                    color = Color.White.copy(alpha = 0.82f),
-                    modifier = Modifier.padding(bottom = 5.dp)
+                    color = PureWhite.copy(alpha = 0.84f),
+                    modifier = Modifier.padding(bottom = 4.dp)
                 )
             }
 
@@ -354,17 +605,17 @@ fun SubscriptionCard(
                     Text(
                         text = validityDetail,
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color.White.copy(alpha = 0.82f)
+                        color = PureWhite.copy(alpha = 0.84f)
                     )
                 }
                 LinearProgressIndicator(
                     progress = { animatedProgress },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(8.dp)
+                        .height(6.dp)
                         .clip(RoundedCornerShape(50.dp)),
-                    color = progressColor,
-                    trackColor = Color.White.copy(alpha = 0.22f),
+                    color = if (progressColor == BrandTeal) SoftMint else progressColor,
+                    trackColor = PureWhite.copy(alpha = 0.25f),
                     strokeCap = StrokeCap.Round
                 )
             }
@@ -382,17 +633,13 @@ fun SubscriptionCard(
                     Icon(
                         imageVector = Icons.Rounded.VerifiedUser,
                         contentDescription = null,
-                        tint = SkyGlow,
+                        tint = SoftMint,
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
-                        text = if (isCoGuardian) {
-                            "Cobre apenas a sua conta"
-                        } else {
-                            trialSummary
-                        },
+                        text = if (isCoGuardian) "Cobre apenas a sua conta" else trialSummary,
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color.White.copy(alpha = 0.88f),
+                        color = PureWhite.copy(alpha = 0.9f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -400,7 +647,7 @@ fun SubscriptionCard(
                 Text(
                     text = "Titularidade individual",
                     style = MaterialTheme.typography.labelSmall,
-                    color = SkyGlow,
+                    color = SoftMint,
                     maxLines = 1
                 )
             }
@@ -409,8 +656,7 @@ fun SubscriptionCard(
 }
 
 /**
- * Interactive Mozambique mobile money selector for M-Pesa, e-Mola, and mKesh
- * with distinct accent cues, smooth border transition, and accessible touch targets.
+ * Interactive Mozambique mobile money selector for M-Pesa, e-Mola, and mKesh.
  */
 @Composable
 fun PaymentMethodSelector(
@@ -421,7 +667,7 @@ fun PaymentMethodSelector(
     val methods = BillingPaymentMethod.entries.filter { it.selectable }
     Row(
         modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         methods.forEach { method ->
             val selected = method == selectedMethod
@@ -429,29 +675,29 @@ fun PaymentMethodSelector(
                 BillingPaymentMethod.MPESA -> MpesaAccent
                 BillingPaymentMethod.EMOLA -> EmolaAccent
                 BillingPaymentMethod.MKESH -> MkeshAccent
-                else -> ElectricBlue
+                else -> BrandTeal
             }
             val bgColor by animateColorAsState(
-                targetValue = if (selected) accent.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surface,
-                animationSpec = tween(180),
+                targetValue = if (selected) accent.copy(alpha = 0.10f) else MaterialTheme.colorScheme.surface,
+                animationSpec = tween(160),
                 label = "pm_bg_${method.name}"
             )
             val borderColor by animateColorAsState(
-                targetValue = if (selected) accent else MaterialTheme.colorScheme.outline.copy(alpha = 0.7f),
-                animationSpec = tween(180),
+                targetValue = if (selected) accent else MaterialTheme.colorScheme.outline,
+                animationSpec = tween(160),
                 label = "pm_border_${method.name}"
             )
 
             Surface(
                 modifier = Modifier
                     .weight(1f)
-                    .heightIn(min = 68.dp)
-                    .clip(RoundedCornerShape(16.dp))
+                    .heightIn(min = 64.dp)
+                    .clip(RoundedCornerShape(12.dp))
                     .clickable(role = Role.RadioButton) { onSelectMethod(method) }
                     .testTag("billing_method_${method.name.lowercase()}"),
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(12.dp),
                 color = bgColor,
-                border = BorderStroke(if (selected) 2.dp else 1.dp, borderColor)
+                border = BorderStroke(if (selected) 1.5.dp else 1.dp, borderColor)
             ) {
                 Column(
                     modifier = Modifier
@@ -460,29 +706,16 @@ fun PaymentMethodSelector(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(24.dp)
-                                .clip(CircleShape)
-                                .background(accent.copy(alpha = 0.16f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = if (selected) Icons.Rounded.CheckCircle else Icons.Rounded.AccountBalanceWallet,
-                                contentDescription = null,
-                                tint = accent,
-                                modifier = Modifier.size(14.dp)
-                            )
-                        }
-                    }
+                    Icon(
+                        imageVector = if (selected) Icons.Rounded.CheckCircle else Icons.Rounded.AccountBalanceWallet,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(18.dp)
+                    )
                     Text(
                         text = method.labelPt,
                         style = MaterialTheme.typography.labelMedium,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                         color = if (selected) accent else MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -494,7 +727,7 @@ fun PaymentMethodSelector(
 }
 
 /**
- * Friendly illustrated empty state component with balanced spacing and optional action.
+ * Clean flat empty state matching the Family Guard visual system.
  */
 @Composable
 fun EmptyState(
@@ -506,8 +739,7 @@ fun EmptyState(
 ) {
     PremiumCard(
         modifier = modifier.fillMaxWidth(),
-        cornerRadius = 22.dp,
-        elevation = 1.dp,
+        cornerRadius = 14.dp,
         contentPadding = PaddingValues(24.dp)
     ) {
         Column(
@@ -516,23 +748,16 @@ fun EmptyState(
         ) {
             Box(
                 modifier = Modifier
-                    .size(62.dp)
+                    .size(56.dp)
                     .clip(CircleShape)
-                    .background(
-                        Brush.linearGradient(
-                            listOf(
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                                SkyGlow.copy(alpha = 0.18f)
-                            )
-                        )
-                    ),
+                    .background(MaterialTheme.colorScheme.primaryContainer),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(30.dp)
+                    modifier = Modifier.size(28.dp)
                 )
             }
             Spacer(Modifier.height(14.dp))
@@ -558,9 +783,6 @@ fun EmptyState(
     }
 }
 
-/**
- * Subtle, battery-friendly loading state with clear Portuguese feedback.
- */
 @Composable
 fun LoadingState(
     message: String = "A carregar...",
@@ -568,9 +790,8 @@ fun LoadingState(
 ) {
     PremiumCard(
         modifier = modifier.fillMaxWidth(),
-        cornerRadius = 20.dp,
-        elevation = 0.dp,
-        contentPadding = PaddingValues(20.dp)
+        cornerRadius = 12.dp,
+        contentPadding = PaddingValues(18.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -592,8 +813,7 @@ fun LoadingState(
 }
 
 /**
- * High-contrast #DC2626 SOS emergency button designed for immediate visibility
- * and easy touch access in Child Mode without heavy animations.
+ * High-contrast #C63842 SOS emergency button for Child Mode with restrained flat styling.
  */
 @Composable
 fun EmergencyButton(
@@ -603,78 +823,67 @@ fun EmergencyButton(
     isLoading: Boolean = false,
     caption: String = "Toque para enviar alerta SOS com localização autorizada e bateria."
 ) {
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(24.dp))
-            .background(AlertRed.copy(alpha = 0.08f))
-            .border(1.5.dp, AlertRed.copy(alpha = 0.4f), RoundedCornerShape(24.dp))
-            .padding(20.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = SosRed.copy(alpha = 0.06f),
+        border = BorderStroke(1.dp, SosRed.copy(alpha = 0.35f))
     ) {
-        Box(
-            modifier = Modifier
-                .size(134.dp)
-                .clip(CircleShape)
-                .background(AlertRed.copy(alpha = 0.14f)),
-            contentAlignment = Alignment.Center
+        Column(
+            modifier = Modifier.padding(20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Box(
+            Surface(
                 modifier = Modifier
-                    .size(112.dp)
-                    .shadow(elevation = 8.dp, shape = CircleShape, ambientColor = AlertRed, spotColor = AlertRed)
+                    .size(116.dp)
                     .clip(CircleShape)
-                    .background(
-                        Brush.radialGradient(listOf(Color(0xFFEF4444), AlertRed, AlertRedDeep))
-                    )
-                    .semantics {
-                        contentDescription = "Botão de emergência SOS"
-                    }
+                    .semantics { contentDescription = "Botão de emergência SOS" }
                     .clickable(enabled = enabled && !isLoading, role = Role.Button, onClick = onClick)
                     .testTag("sos_emergency_button"),
-                contentAlignment = Alignment.Center
+                shape = CircleShape,
+                color = SosRed,
+                border = BorderStroke(4.dp, SosRed.copy(alpha = 0.25f))
             ) {
-                if (isLoading) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(32.dp),
-                        strokeWidth = 3.dp,
-                        color = PureWhite
-                    )
-                } else {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(
-                            imageVector = Icons.Rounded.Emergency,
-                            contentDescription = null,
-                            tint = PureWhite,
-                            modifier = Modifier.size(34.dp)
+                Box(contentAlignment = Alignment.Center) {
+                    if (isLoading) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(32.dp),
+                            strokeWidth = 3.dp,
+                            color = PureWhite
                         )
-                        Text(
-                            text = "SOS",
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = PureWhite,
-                            fontWeight = FontWeight.Bold
-                        )
+                    } else {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                imageVector = Icons.Rounded.Emergency,
+                                contentDescription = null,
+                                tint = PureWhite,
+                                modifier = Modifier.size(32.dp)
+                            )
+                            Text(
+                                text = "SOS",
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = PureWhite,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
             }
+            Text(
+                text = caption,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                textAlign = TextAlign.Center
+            )
         }
-        Text(
-            text = caption,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurface,
-            textAlign = TextAlign.Center
-        )
     }
 }
 
-/**
- * Helper to translate billing payment states consistently across screens.
- */
 fun paymentStatusColor(status: String): Color = when (status.uppercase()) {
-    "PAID", "ACTIVE" -> SafeEmerald
-    "PENDING" -> ElectricBlue
-    "FAILED", "CANCELLED" -> AlertRed
+    "PAID", "ACTIVE" -> SafeGreen
+    "PENDING" -> BrandTeal
+    "FAILED", "CANCELLED" -> SosRed
     "REFUNDED", "EXPIRED" -> WarningAmber
-    else -> ElectricBlue
+    else -> BrandTealPressed
 }

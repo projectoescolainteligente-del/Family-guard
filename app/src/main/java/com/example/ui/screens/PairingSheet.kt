@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Share
@@ -97,11 +98,11 @@ import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SafeEmerald
+import com.example.ui.components.DailyLimitSelectorCard
 import com.example.ui.theme.WarningAmber
 import com.example.util.DeviceInfoHelper
 import com.example.util.QrCodeHelper
 import kotlinx.coroutines.delay
-import kotlin.math.roundToInt
 
 /**
  * Extracts a clean 6-character alphanumeric pairing code from raw user input
@@ -126,21 +127,12 @@ fun AddChildDialog(
     var name by remember { mutableStateOf("") }
     var ageText by remember { mutableStateOf("") }
     var limitMinutes by remember { mutableIntStateOf(180) }
+    var limitEnabled by remember { mutableStateOf(true) }
     var deviceModel by remember { mutableStateOf("Telemóvel Android") }
     var study by remember { mutableStateOf("15:00 - 18:00") }
     var bedtime by remember { mutableStateOf("21:30 - 07:00") }
     var showAdvanced by remember { mutableStateOf(false) }
 
-    val quickLimits = remember {
-        listOf(
-            60 to "1h",
-            120 to "2h",
-            240 to "4h",
-            480 to "8h",
-            720 to "12h",
-            1200 to "20h"
-        )
-    }
     val initials = name.trim().take(2).uppercase().ifBlank { "FG" }
 
     Dialog(
@@ -245,82 +237,14 @@ fun AddChildDialog(
                 }
 
                 // Friendly Daily Screen Limit Picker
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    Icons.Rounded.Schedule,
-                                    contentDescription = null,
-                                    tint = ElectricBlue,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Text(
-                                    text = "Limite diário",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-                            StatusBadge(
-                                text = DeviceInfoHelper.formatDuration(limitMinutes),
-                                color = ElectricBlue,
-                                leadingDot = false
-                            )
-                        }
-
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            quickLimits.forEach { (minutes, label) ->
-                                FilterChip(
-                                    selected = limitMinutes == minutes,
-                                    onClick = { limitMinutes = minutes },
-                                    label = { Text(label) }
-                                )
-                            }
-                        }
-
-                        Slider(
-                            value = limitMinutes.toFloat(),
-                            onValueChange = { limitMinutes = ((it / 15f).roundToInt() * 15).coerceIn(30, 1200) },
-                            valueRange = 30f..1200f,
-                            colors = SliderDefaults.colors(
-                                thumbColor = ElectricBlue,
-                                activeTrackColor = ElectricBlue
-                            ),
-                            modifier = Modifier.testTag("add_child_limit_slider")
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "30 min",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = "20h",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
+                DailyLimitSelectorCard(
+                    limitEnabled = limitEnabled,
+                    onLimitEnabledChange = { limitEnabled = it },
+                    limitMinutes = limitMinutes,
+                    onLimitMinutesChange = { limitMinutes = it },
+                    switchTestTag = "add_child_limit_enabled_switch",
+                    sliderTestTag = "add_child_limit_slider"
+                )
 
                 // Optional Advanced Customization (device model & schedules)
                 Surface(
@@ -398,7 +322,14 @@ fun AddChildDialog(
                     onClick = {
                         val parsedAge = ageText.toIntOrNull()?.takeIf { it in 1..25 }
                         val safeModel = deviceModel.trim().ifBlank { "Telemóvel Android" }
-                        onSave(name.trim(), parsedAge, safeModel, limitMinutes, study.trim(), bedtime.trim())
+                        onSave(
+                            name.trim(),
+                            parsedAge,
+                            safeModel,
+                            if (limitEnabled) limitMinutes else 0,
+                            study.trim(),
+                            bedtime.trim()
+                        )
                     },
                     modifier = Modifier.testTag("save_child_button")
                 )
@@ -772,6 +703,7 @@ fun ChildClaimPairingDialog(
 ) {
     val context = LocalContext.current
     var code by remember { mutableStateOf("") }
+    var showScanner by remember { mutableStateOf(false) }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -883,20 +815,39 @@ fun ChildClaimPairingDialog(
                     modifier = Modifier.testTag("child_pairing_code_input")
                 )
 
-                TextButton(
-                    onClick = {
-                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                        val pasted = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
-                        val extracted = extractPairingCode(pasted)
-                        if (extracted.isNotEmpty()) {
-                            code = extracted
-                        }
-                    },
-                    modifier = Modifier.heightIn(min = 48.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Rounded.ContentPaste, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Colar código copiado")
+                    OutlinedButton(
+                        onClick = { showScanner = true },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("child_scan_qr_button")
+                    ) {
+                        Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Ler QR Code", maxLines = 1)
+                    }
+                    TextButton(
+                        onClick = {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            val pasted = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                            val extracted = extractPairingCode(pasted)
+                            if (extracted.isNotEmpty()) {
+                                code = extracted
+                            }
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                    ) {
+                        Icon(Icons.Rounded.ContentPaste, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Colar código", maxLines = 1)
+                    }
                 }
 
                 // Transparent consent summary
@@ -945,6 +896,16 @@ fun ChildClaimPairingDialog(
                 }
             }
         }
+    }
+
+    if (showScanner) {
+        QrScannerDialog(
+            onCodeScanned = { scanned ->
+                code = scanned
+                showScanner = false
+            },
+            onDismiss = { showScanner = false }
+        )
     }
 }
 
@@ -1209,7 +1170,7 @@ fun TrialLimitDialog(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "Renove o plano Family Guard (100 MT / 30 dias) para adicionar mais perfis e gerir dispositivos livremente.",
+                        text = "Renove o plano Family Guard (200 MT / 30 dias) para adicionar mais perfis e gerir dispositivos livremente.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                         textAlign = TextAlign.Center,
@@ -1217,7 +1178,7 @@ fun TrialLimitDialog(
                     )
                 }
                 PrimaryButton(
-                    text = "Ver plano (100 MT / 30 dias)",
+                    text = "Ver plano (200 MT / 30 dias)",
                     icon = Icons.Rounded.Shield,
                     onClick = onOpenBilling,
                     modifier = Modifier.testTag("trial_limit_open_billing_button")

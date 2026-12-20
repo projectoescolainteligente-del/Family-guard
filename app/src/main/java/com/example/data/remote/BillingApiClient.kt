@@ -114,7 +114,7 @@ class BillingApiClient(
 
     /**
      * Reads public server readiness from GET / to confirm `livePaymentsEnabled == true`,
-     * price (100 MZN), validity (30 days), and `mode == "individual"` before enabling checkout.
+     * price (200 MZN), validity (30 days), and `mode == "individual"` before enabling checkout.
      */
     suspend fun getServerStatus(): BillingApiResult<BillingServerStatus> = withContext(Dispatchers.IO) {
         val url = try {

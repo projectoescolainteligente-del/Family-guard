@@ -26,18 +26,22 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material.icons.rounded.PrivacyTip
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SupervisorAccount
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import com.example.ui.components.LegalDocDialog
+import com.example.ui.components.LegalDocType
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -255,7 +259,7 @@ fun FamilyAndSettingsScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(child.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                                 Text(
-                                    text = "${child.deviceModel} • Limite ${DeviceInfoHelper.formatDuration(child.dailyLimitMinutes)}",
+                                    text = "${child.deviceModel} • ${if (child.dailyLimitMinutes > 0) "Limite ${DeviceInfoHelper.formatDuration(child.dailyLimitMinutes)}" else "Sem limite diário"}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -556,6 +560,58 @@ fun FamilyAndSettingsScreen(
             }
 
             item {
+                var activeLegalDoc by remember { mutableStateOf<LegalDocType?>(null) }
+
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Privacidade e termos",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        OutlinedButton(
+                            onClick = { activeLegalDoc = LegalDocType.PRIVACY },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("settings_privacy_button")
+                        ) {
+                            Icon(Icons.Rounded.PrivacyTip, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Política de Privacidade")
+                        }
+                        OutlinedButton(
+                            onClick = { activeLegalDoc = LegalDocType.TERMS },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("settings_terms_button")
+                        ) {
+                            Icon(Icons.Rounded.Description, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Termos de Utilização")
+                        }
+                    }
+                }
+
+                activeLegalDoc?.let { doc ->
+                    LegalDocDialog(
+                        docType = doc,
+                        onDismiss = { activeLegalDoc = null }
+                    )
+                }
+            }
+
+            item {
                 Button(
                     onClick = onSignOut,
                     modifier = Modifier
@@ -570,8 +626,8 @@ fun FamilyAndSettingsScreen(
                 }
             }
 
-            item {
-                if (isCoGuardian) {
+            if (isCoGuardian) {
+                item {
                     OutlinedButton(
                         onClick = { showLeaveConfirm = true },
                         modifier = Modifier
@@ -585,20 +641,22 @@ fun FamilyAndSettingsScreen(
                         Spacer(Modifier.width(8.dp))
                         Text("Sair da família partilhada")
                     }
-                } else {
-                    OutlinedButton(
-                        onClick = { showDeleteConfirm = true },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp)
-                            .testTag("delete_family_data_button"),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = AlertRed),
-                        border = BorderStroke(1.dp, AlertRed.copy(alpha = 0.5f))
-                    ) {
-                        Icon(Icons.Rounded.DeleteForever, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Eliminar todos os dados da família")
-                    }
+                }
+            }
+
+            item {
+                OutlinedButton(
+                    onClick = { showDeleteConfirm = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .testTag("delete_family_data_button"),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = AlertRed),
+                    border = BorderStroke(1.dp, AlertRed.copy(alpha = 0.5f))
+                ) {
+                    Icon(Icons.Rounded.DeleteForever, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Eliminar conta e dados")
                 }
             }
         }
@@ -676,8 +734,12 @@ fun FamilyAndSettingsScreen(
     if (showDeleteConfirm) {
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
-            title = { Text("Eliminar todos os dados?") },
-            text = { Text("Esta acção apaga permanentemente os perfis, alertas, histórico de localização, zonas seguras e relatórios desta conta.") },
+            title = { Text("Eliminar conta e dados?") },
+            text = {
+                Text(
+                    "Esta acção elimina permanentemente a sua conta e os dados pessoais associados (perfis, alertas, histórico de localização, zonas seguras e relatórios).\n\nNota de segurança: o registo cifrado do teste gratuito de 5 dias deste dispositivo e eventuais comprovativos de pagamento permanecem preservados para evitar abuso e cumprir auditoria."
+                )
+            },
             confirmButton = {
                 Button(
                     onClick = {
@@ -685,7 +747,7 @@ fun FamilyAndSettingsScreen(
                         onDeleteAllData()
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = AlertRed)
-                ) { Text("Eliminar") }
+                ) { Text("Eliminar conta") }
             },
             dismissButton = { TextButton(onClick = { showDeleteConfirm = false }) { Text("Cancelar") } }
         )

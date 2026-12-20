@@ -10,8 +10,8 @@ const val ADMIN_EMAIL = "masquil0000@gmail.com"
 const val FREE_TRIAL_DAYS = 5
 const val FREE_TRIAL_DURATION_MS = 5L * 24L * 60L * 60L * 1000L // 432_000_000 ms
 
-const val BILLING_PLAN_ID = "individual_100mzn_30d"
-const val BILLING_AMOUNT_MZN = 100
+const val BILLING_PLAN_ID = "individual_200mzn_30d"
+const val BILLING_AMOUNT_MZN = 200
 const val BILLING_CURRENCY = "MZN"
 const val BILLING_DURATION_DAYS = 30
 const val BILLING_DURATION_MS = 30L * 24L * 60L * 60L * 1000L // 2_592_000_000 ms
@@ -87,6 +87,16 @@ enum class NotificationCategory(val labelPt: String) {
     companion object {
         fun fromRaw(raw: String?): NotificationCategory =
             entries.firstOrNull { it.name == raw } ?: OTHER
+    }
+}
+
+enum class MessageDirection(val labelPt: String) {
+    INCOMING("Recebida"),
+    OUTGOING("Enviada");
+
+    companion object {
+        fun fromRaw(raw: String?): MessageDirection =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: INCOMING
     }
 }
 
@@ -184,6 +194,7 @@ data class UserProfile(
     val accountStatus: String = AccountStatus.TRIAL.name,
     val trialStartedAtMs: Long? = null,
     val trialEndsAtMs: Long? = null,
+    val trialDeviceHash: String? = null,
     val activatedByAdmin: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -283,6 +294,7 @@ data class SharedNotification(
     val category: String = NotificationCategory.OTHER.name,
     val contentPreview: String = "",
     val sensitiveFiltered: Boolean = false,
+    val direction: String = MessageDirection.INCOMING.name,
     val timestampMs: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null
 )

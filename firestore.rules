@@ -14,7 +14,11 @@ service cloud.firestore {
     }
 
     function billingPlanId() {
-      return 'individual_100mzn_30d';
+      return 'individual_200mzn_30d';
+    }
+
+    function billingAmountMzn() {
+      return 200;
     }
 
     function billingPeriodMs() {
@@ -101,10 +105,14 @@ service cloud.firestore {
             get(/databases/$(database)/documents/users/$(request.auth.uid)).data.trialEndsAtMs is int &&
             request.time.toMillis() <= get(/databases/$(database)/documents/users/$(request.auth.uid)).data.trialEndsAtMs
           ) ||
-          // 3) Paid individual subscription (100 MZN / 30 days) owned by caller ONLY (never shared across family)
+          // 3) Paid individual subscription (200 MZN / 30 days) owned by caller ONLY (never shared across family)
           hasActivePaidSubscription(request.auth.uid)
         )
       );
+    }
+
+    function isValidDeviceHash(h) {
+      return h is string && h.matches('^[a-f0-9]{64}$');
     }
 
     function isValidInitialTrial(data) {
@@ -115,6 +123,24 @@ service cloud.firestore {
         data.trialStartedAtMs >= request.time.toMillis() - 300000 &&
         data.trialStartedAtMs <= request.time.toMillis() + 60000 &&
         data.trialEndsAtMs == data.trialStartedAtMs + 432000000;
+    }
+
+    function isValidNewDeviceTrial(data) {
+      return isValidInitialTrial(data) &&
+        !exists(/databases/$(database)/documents/deviceTrials/$(data.trialDeviceHash)) &&
+        existsAfter(/databases/$(database)/documents/deviceTrials/$(data.trialDeviceHash)) &&
+        getAfter(/databases/$(database)/documents/deviceTrials/$(data.trialDeviceHash)).data.deviceHash == data.trialDeviceHash &&
+        getAfter(/databases/$(database)/documents/deviceTrials/$(data.trialDeviceHash)).data.firstUserId == request.auth.uid &&
+        getAfter(/databases/$(database)/documents/deviceTrials/$(data.trialDeviceHash)).data.trialStartedAtMs == data.trialStartedAtMs &&
+        getAfter(/databases/$(database)/documents/deviceTrials/$(data.trialDeviceHash)).data.trialEndsAtMs == data.trialEndsAtMs;
+    }
+
+    function isValidInheritedDeviceTrial(data) {
+      return data.accountStatus == 'TRIAL' &&
+        (!('activatedByAdmin' in data) || data.activatedByAdmin == false) &&
+        exists(/databases/$(database)/documents/deviceTrials/$(data.trialDeviceHash)) &&
+        data.trialStartedAtMs == get(/databases/$(database)/documents/deviceTrials/$(data.trialDeviceHash)).data.trialStartedAtMs &&
+        data.trialEndsAtMs == get(/databases/$(database)/documents/deviceTrials/$(data.trialDeviceHash)).data.trialEndsAtMs;
     }
 
     function isGuardianOf(parentUid) {
@@ -165,6 +191,7 @@ service cloud.firestore {
         (!('accountStatus' in data) || data.accountStatus in ['TRIAL', 'ACTIVE', 'SUSPENDED']) &&
         (!('trialStartedAtMs' in data) || data.trialStartedAtMs == null || data.trialStartedAtMs is int) &&
         (!('trialEndsAtMs' in data) || data.trialEndsAtMs == null || data.trialEndsAtMs is int) &&
+        (!('trialDeviceHash' in data) || data.trialDeviceHash == null || isValidDeviceHash(data.trialDeviceHash)) &&
         (!('activatedByAdmin' in data) || data.activatedByAdmin == null || data.activatedByAdmin is bool);
     }
 
@@ -178,7 +205,7 @@ service cloud.firestore {
         (!('charging' in data) || data.charging is bool) &&
         (!('lastSyncMs' in data) || data.lastSyncMs is int) &&
         (!('dailyScreenTimeMinutes' in data) || (data.dailyScreenTimeMinutes is int && data.dailyScreenTimeMinutes >= 0 && data.dailyScreenTimeMinutes <= 1440)) &&
-        data.dailyLimitMinutes is int && data.dailyLimitMinutes >= 15 && data.dailyLimitMinutes <= 1440 &&
+        data.dailyLimitMinutes is int && (data.dailyLimitMinutes == 0 || (data.dailyLimitMinutes >= 15 && data.dailyLimitMinutes <= 1440)) &&
         (!('studySchedule' in data) || (data.studySchedule is string && data.studySchedule.size() <= 60)) &&
         (!('bedtimeSchedule' in data) || (data.bedtimeSchedule is string && data.bedtimeSchedule.size() <= 60)) &&
         (!('sharingNotifications' in data) || data.sharingNotifications is bool) &&
@@ -230,6 +257,7 @@ service cloud.firestore {
         data.category in ['SOCIAL', 'MESSAGE', 'SYSTEM', 'SAFETY', 'EDUCATION', 'OTHER'] &&
         data.contentPreview is string && data.contentPreview.size() <= 240 &&
         data.sensitiveFiltered is bool &&
+        (!('direction' in data) || data.direction == null || data.direction in ['INCOMING', 'OUTGOING']) &&
         data.timestampMs is int;
     }
 
@@ -339,7 +367,7 @@ service cloud.firestore {
     function isValidBillingSubscription(data) {
       return isValidId(data.userId) &&
         data.planId == billingPlanId() &&
-        data.amountMzn is int && data.amountMzn == 100 &&
+        data.amountMzn is int && data.amountMzn == billingAmountMzn() &&
         data.currency == 'MZN' &&
         data.durationDays is int && data.durationDays == 30 &&
         data.status in ['PENDING', 'ACTIVE', 'EXPIRED', 'CANCELLED'] &&
@@ -356,7 +384,7 @@ service cloud.firestore {
       return isValidId(data.orderId) &&
         isValidId(data.userId) &&
         data.planId == billingPlanId() &&
-        data.amountMzn is int && data.amountMzn == 100 &&
+        data.amountMzn is int && data.amountMzn == billingAmountMzn() &&
         data.currency == 'MZN' &&
         data.durationDays is int && data.durationDays == 30 &&
         data.status in ['PENDING', 'PAID', 'FAILED', 'CANCELLED', 'REFUNDED'] &&
@@ -392,17 +420,18 @@ service cloud.firestore {
 
       allow create: if isOwner(userId) && isValidId(userId) &&
         incoming().userId == request.auth.uid &&
-        incoming().keys().hasAll(['userId', 'displayName', 'role', 'accountStatus', 'trialStartedAtMs', 'trialEndsAtMs', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasAll(['userId', 'displayName', 'role', 'accountStatus', 'trialStartedAtMs', 'trialEndsAtMs', 'trialDeviceHash', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly([
           'userId', 'displayName', 'email', 'role', 'biometricEnabled', 'photoUrl',
           'linkedFamilyOwnerUid', 'linkedFamilyLabel',
-          'accountStatus', 'trialStartedAtMs', 'trialEndsAtMs', 'activatedByAdmin',
+          'accountStatus', 'trialStartedAtMs', 'trialEndsAtMs', 'trialDeviceHash', 'activatedByAdmin',
           'createdAt', 'updatedAt'
         ]) &&
         validTimestamp(incoming().createdAt) &&
         validTimestamp(incoming().updatedAt) &&
         isValidUserProfile(incoming()) &&
-        isValidInitialTrial(incoming());
+        isValidDeviceHash(incoming().trialDeviceHash) &&
+        (isAdmin() || isValidNewDeviceTrial(incoming()) || isValidInheritedDeviceTrial(incoming()));
 
       allow update: if isValidId(userId) &&
         isValidUserProfile(incoming()) &&
@@ -455,24 +484,38 @@ service cloud.firestore {
           validTimestamp(incoming().updatedAt) &&
           isValidChildProfile(incoming());
 
-        allow update: if isParentOrGuardian(userId) && isValidId(childId) &&
+        allow update: if isValidId(childId) &&
           isValidChildProfile(incoming()) &&
           incoming().userId == existing().userId &&
           incoming().createdAt == existing().createdAt &&
           validTimestamp(incoming().updatedAt) &&
           (
-            !isTrialAccount(userId) ||
-            !('linkedDeviceUid' in existing()) ||
-            existing().linkedDeviceUid == null ||
-            incoming().linkedDeviceUid == existing().linkedDeviceUid
-          ) &&
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'name', 'age', 'deviceModel', 'online', 'batteryPercent', 'charging',
-            'lastSyncMs', 'dailyScreenTimeMinutes', 'dailyLimitMinutes', 'studySchedule',
-            'bedtimeSchedule', 'sharingNotifications', 'sharingLocation', 'sharingAppUsage',
-            'linkedDeviceUid', 'lastLatitude', 'lastLongitude', 'lastLocationLabel',
-            'lastLocationTimeMs', 'parentUnlockHash', 'updatedAt'
-          ]);
+            (
+              isParentOrGuardian(userId) &&
+              (
+                !isTrialAccount(userId) ||
+                !('linkedDeviceUid' in existing()) ||
+                existing().linkedDeviceUid == null ||
+                incoming().linkedDeviceUid == existing().linkedDeviceUid
+              ) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'name', 'age', 'deviceModel', 'online', 'batteryPercent', 'charging',
+                'lastSyncMs', 'dailyScreenTimeMinutes', 'dailyLimitMinutes', 'studySchedule',
+                'bedtimeSchedule', 'sharingNotifications', 'sharingLocation', 'sharingAppUsage',
+                'linkedDeviceUid', 'lastLatitude', 'lastLongitude', 'lastLocationLabel',
+                'lastLocationTimeMs', 'parentUnlockHash', 'updatedAt'
+              ])
+            ) ||
+            (
+              isLinkedChildOf(userId) &&
+              'linkedDeviceUid' in existing() &&
+              existing().linkedDeviceUid == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'online', 'batteryPercent', 'charging', 'lastSyncMs', 'dailyScreenTimeMinutes',
+                'lastLatitude', 'lastLongitude', 'lastLocationLabel', 'lastLocationTimeMs', 'updatedAt'
+              ])
+            )
+          );
 
         allow delete: if isOwner(userId) && isValidId(childId) && !isTrialAccount(userId);
       }
@@ -502,7 +545,7 @@ service cloud.firestore {
         allow create: if (isParentOrGuardian(userId) || isLinkedChildOf(userId)) && isValidId(notifId) &&
           incoming().userId == userId &&
           incoming().keys().hasAll(['userId', 'childId', 'appName', 'category', 'contentPreview', 'sensitiveFiltered', 'timestampMs', 'createdAt']) &&
-          incoming().keys().hasOnly(['userId', 'childId', 'appName', 'packageName', 'category', 'contentPreview', 'sensitiveFiltered', 'timestampMs', 'createdAt']) &&
+          incoming().keys().hasOnly(['userId', 'childId', 'appName', 'packageName', 'category', 'contentPreview', 'sensitiveFiltered', 'direction', 'timestampMs', 'createdAt']) &&
           validTimestamp(incoming().createdAt) &&
           isValidSharedNotification(incoming());
 
@@ -570,7 +613,7 @@ service cloud.firestore {
         allow get: if isParentOrGuardian(userId) && isValidId(appId);
         allow list: if isParentOrGuardian(userId);
 
-        allow create: if isParentOrGuardian(userId) && isValidId(appId) &&
+        allow create: if isValidId(appId) &&
           incoming().userId == userId &&
           incoming().keys().hasAll(['userId', 'childId', 'appName', 'category', 'minutesToday', 'dailyLimitMinutes', 'createdAt', 'updatedAt']) &&
           incoming().keys().hasOnly([
@@ -580,17 +623,42 @@ service cloud.firestore {
           ]) &&
           validTimestamp(incoming().createdAt) &&
           validTimestamp(incoming().updatedAt) &&
-          isValidAppUsage(incoming());
+          isValidAppUsage(incoming()) &&
+          (
+            isParentOrGuardian(userId) ||
+            (
+              isLinkedChildOf(userId) &&
+              exists(/databases/$(database)/documents/users/$(userId)/children/$(incoming().childId)) &&
+              get(/databases/$(database)/documents/users/$(userId)/children/$(incoming().childId)).data.linkedDeviceUid == request.auth.uid &&
+              incoming().dailyLimitMinutes == 0 &&
+              (!('blockedDuringStudy' in incoming()) || incoming().blockedDuringStudy == false) &&
+              (!('blockedDuringRest' in incoming()) || incoming().blockedDuringRest == false)
+            )
+          );
 
-        allow update: if isParentOrGuardian(userId) && isValidId(appId) &&
+        allow update: if isValidId(appId) &&
           isValidAppUsage(incoming()) &&
           incoming().userId == existing().userId &&
+          incoming().childId == existing().childId &&
           incoming().createdAt == existing().createdAt &&
           validTimestamp(incoming().updatedAt) &&
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'appName', 'packageName', 'category', 'minutesToday', 'weeklyMinutes',
-            'dailyLimitMinutes', 'blockedDuringStudy', 'blockedDuringRest', 'newlyInstalled', 'updatedAt'
-          ]);
+          (
+            (
+              isParentOrGuardian(userId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'appName', 'packageName', 'category', 'minutesToday', 'weeklyMinutes',
+                'dailyLimitMinutes', 'blockedDuringStudy', 'blockedDuringRest', 'newlyInstalled', 'updatedAt'
+              ])
+            ) ||
+            (
+              isLinkedChildOf(userId) &&
+              exists(/databases/$(database)/documents/users/$(userId)/children/$(existing().childId)) &&
+              get(/databases/$(database)/documents/users/$(userId)/children/$(existing().childId)).data.linkedDeviceUid == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'appName', 'packageName', 'category', 'minutesToday', 'weeklyMinutes', 'updatedAt'
+              ])
+            )
+          );
 
         allow delete: if isParentOrGuardian(userId) && isValidId(appId);
       }
@@ -788,14 +856,14 @@ service cloud.firestore {
       allow delete: if isSignedIn() && code.matches('^[A-Z0-9]{6}$') && existing().ownerId == request.auth.uid;
     }
 
-    // ---- Billing Subscriptions (Individual 100 MZN / 30 days, isolated from free trial & manual admin activation) ----
+    // ---- Billing Subscriptions (Individual 200 MZN / 30 days, isolated from free trial & manual admin activation) ----
     match /billingSubscriptions/{userId} {
       // Billing service, verified Google admin, or owning Google client can read single doc.
       // Clients cannot list other customers' subscriptions.
       allow get: if (isBillingService() || isAdmin() || isOwner(userId)) && isValidId(userId);
       allow list: if isBillingService() || isAdmin();
 
-      // Strictly restricted to the dedicated billing technical UID.
+      // Strictly restricted to the dedicated billing technical UID and individual_200mzn_30d (200 MZN / 30 days).
       allow create: if isBillingService() && isValidId(userId) &&
         incoming().userId == userId &&
         incoming().keys().hasAll([
@@ -838,7 +906,7 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // ---- Billing Orders (Individual 100 MZN / 30 days payment records) ----
+    // ---- Billing Orders (Individual 200 MZN / 30 days payment records) ----
     match /billingOrders/{orderId} {
       // Billing service, verified Google admin, or owning Google client can read own records only.
       // list rule avoids get()/exists() so client queries with where('userId', '==', uid) succeed.
@@ -885,6 +953,40 @@ service cloud.firestore {
 
       // Payment audit records are immutable and cannot be deleted.
       allow delete: if false;
+    }
+
+    // ---- Device Trial Anti-Abuse Lock ----
+    // Keyed by SHA-256 hash of Android's app-scoped ANDROID_ID (survives sign-out, clear data, and reinstall).
+    match /deviceTrials/{deviceHash} {
+      allow get: if isClientUser() && isValidDeviceHash(deviceHash);
+      allow list: if isAdmin();
+
+      allow create: if isClientUser() && isValidDeviceHash(deviceHash) &&
+        incoming().keys().hasAll(['deviceHash', 'firstUserId', 'trialStartedAtMs', 'trialEndsAtMs', 'createdAt']) &&
+        incoming().keys().hasOnly(['deviceHash', 'firstUserId', 'trialStartedAtMs', 'trialEndsAtMs', 'createdAt']) &&
+        incoming().deviceHash == deviceHash &&
+        incoming().firstUserId == request.auth.uid &&
+        incoming().trialStartedAtMs is int &&
+        incoming().trialEndsAtMs is int &&
+        validTimestamp(incoming().createdAt) &&
+        (
+          (
+            incoming().trialStartedAtMs >= request.time.toMillis() - 300000 &&
+            incoming().trialStartedAtMs <= request.time.toMillis() + 60000 &&
+            incoming().trialEndsAtMs == incoming().trialStartedAtMs + 432000000
+          ) ||
+          (
+            exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+            ('trialStartedAtMs' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data) &&
+            ('trialEndsAtMs' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data) &&
+            incoming().trialStartedAtMs == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.trialStartedAtMs &&
+            incoming().trialEndsAtMs == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.trialEndsAtMs
+          )
+        );
+
+      // Immutable once claimed; only admin can reset a device trial for support.
+      allow update: if false;
+      allow delete: if isAdmin() && isValidDeviceHash(deviceHash);
     }
   }
 }

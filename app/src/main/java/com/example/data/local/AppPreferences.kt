@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import org.json.JSONObject
 import java.util.UUID
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "family_guard_prefs")
@@ -17,7 +18,7 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(na
 data class LocalPrefsState(
     val selectedRole: String = "PARENT",
     val darkThemeEnabled: Boolean = false,
-    val biometricLockEnabled: Boolean = false,
+    val biometricLockEnabled: Boolean = true,
     val pairedParentUid: String? = null,
     val pairedChildId: String? = null,
     val pairedChildName: String? = null,
@@ -25,11 +26,14 @@ data class LocalPrefsState(
     val allowAiAnalysis: Boolean = false,
     val cachedChildUnlockHash: String? = null,
     val lastSyncedCallTimestampMs: Long = 0L,
+    val lastNotifiedAlertMs: Long = 0L,
+    val autoLocationSyncEnabled: Boolean = true,
     val pendingBillingIdempotencyKey: String? = null,
     val pendingBillingProvider: String? = null,
     val pendingBillingPhone: String? = null,
     val pendingBillingOrderId: String? = null,
-    val pendingBillingCreatedAtMs: Long = 0L
+    val pendingBillingCreatedAtMs: Long = 0L,
+    val readThreadWatermarks: Map<String, Long> = emptyMap()
 )
 
 class AppPreferences(private val context: Context) {
@@ -45,18 +49,21 @@ class AppPreferences(private val context: Context) {
         val ALLOW_AI_ANALYSIS = booleanPreferencesKey("allow_ai_analysis")
         val CACHED_CHILD_UNLOCK_HASH = stringPreferencesKey("cached_child_unlock_hash")
         val LAST_SYNCED_CALL_TS = longPreferencesKey("last_synced_call_ts")
+        val LAST_NOTIFIED_ALERT_MS = longPreferencesKey("last_notified_alert_ms")
+        val AUTO_LOCATION_SYNC = booleanPreferencesKey("auto_location_sync")
         val PENDING_BILLING_IDEMPOTENCY_KEY = stringPreferencesKey("pending_billing_idempotency_key")
         val PENDING_BILLING_PROVIDER = stringPreferencesKey("pending_billing_provider")
         val PENDING_BILLING_PHONE = stringPreferencesKey("pending_billing_phone")
         val PENDING_BILLING_ORDER_ID = stringPreferencesKey("pending_billing_order_id")
         val PENDING_BILLING_CREATED_AT_MS = longPreferencesKey("pending_billing_created_at_ms")
+        val READ_THREAD_WATERMARKS_JSON = stringPreferencesKey("read_thread_watermarks_json")
     }
 
     val prefsFlow: Flow<LocalPrefsState> = context.dataStore.data.map { prefs ->
         LocalPrefsState(
             selectedRole = prefs[Keys.SELECTED_ROLE] ?: "PARENT",
             darkThemeEnabled = prefs[Keys.DARK_THEME] ?: false,
-            biometricLockEnabled = prefs[Keys.BIOMETRIC_LOCK] ?: false,
+            biometricLockEnabled = prefs[Keys.BIOMETRIC_LOCK] ?: true,
             pairedParentUid = prefs[Keys.PAIRED_PARENT_UID],
             pairedChildId = prefs[Keys.PAIRED_CHILD_ID],
             pairedChildName = prefs[Keys.PAIRED_CHILD_NAME],
@@ -64,11 +71,14 @@ class AppPreferences(private val context: Context) {
             allowAiAnalysis = prefs[Keys.ALLOW_AI_ANALYSIS] ?: false,
             cachedChildUnlockHash = prefs[Keys.CACHED_CHILD_UNLOCK_HASH],
             lastSyncedCallTimestampMs = prefs[Keys.LAST_SYNCED_CALL_TS] ?: 0L,
+            lastNotifiedAlertMs = prefs[Keys.LAST_NOTIFIED_ALERT_MS] ?: 0L,
+            autoLocationSyncEnabled = prefs[Keys.AUTO_LOCATION_SYNC] ?: true,
             pendingBillingIdempotencyKey = prefs[Keys.PENDING_BILLING_IDEMPOTENCY_KEY],
             pendingBillingProvider = prefs[Keys.PENDING_BILLING_PROVIDER],
             pendingBillingPhone = prefs[Keys.PENDING_BILLING_PHONE],
             pendingBillingOrderId = prefs[Keys.PENDING_BILLING_ORDER_ID],
-            pendingBillingCreatedAtMs = prefs[Keys.PENDING_BILLING_CREATED_AT_MS] ?: 0L
+            pendingBillingCreatedAtMs = prefs[Keys.PENDING_BILLING_CREATED_AT_MS] ?: 0L,
+            readThreadWatermarks = parseWatermarksJson(prefs[Keys.READ_THREAD_WATERMARKS_JSON])
         )
     }
 
@@ -108,6 +118,14 @@ class AppPreferences(private val context: Context) {
 
     suspend fun setLastSyncedCallTimestampMs(timestampMs: Long) {
         context.dataStore.edit { it[Keys.LAST_SYNCED_CALL_TS] = timestampMs }
+    }
+
+    suspend fun setLastNotifiedAlertMs(timestampMs: Long) {
+        context.dataStore.edit { it[Keys.LAST_NOTIFIED_ALERT_MS] = timestampMs }
+    }
+
+    suspend fun setAutoLocationSyncEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AUTO_LOCATION_SYNC] = enabled }
     }
 
     suspend fun clearPairedLink() {
@@ -166,5 +184,56 @@ class AppPreferences(private val context: Context) {
             it.remove(Keys.PENDING_BILLING_ORDER_ID)
             it.remove(Keys.PENDING_BILLING_CREATED_AT_MS)
         }
+    }
+
+    suspend fun markThreadsRead(updates: Map<String, Long>) {
+        if (updates.isEmpty()) return
+        context.dataStore.edit { prefs ->
+            val current = parseWatermarksJson(prefs[Keys.READ_THREAD_WATERMARKS_JSON]).toMutableMap()
+            var changed = false
+            for ((key, ts) in updates) {
+                if (key.isBlank() || ts <= 0L) continue
+                val existing = current[key] ?: 0L
+                if (ts > existing) {
+                    current[key] = ts
+                    changed = true
+                }
+            }
+            if (!changed) return@edit
+            val bounded = if (current.size > MAX_READ_WATERMARKS) {
+                current.entries
+                    .sortedByDescending { it.value }
+                    .take(MAX_READ_WATERMARKS)
+                    .associate { it.key to it.value }
+            } else {
+                current
+            }
+            val json = JSONObject()
+            for ((k, v) in bounded) json.put(k, v)
+            prefs[Keys.READ_THREAD_WATERMARKS_JSON] = json.toString()
+        }
+    }
+
+    private fun parseWatermarksJson(raw: String?): Map<String, Long> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return try {
+            val obj = JSONObject(raw)
+            val result = HashMap<String, Long>(obj.length())
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val value = obj.optLong(key, 0L)
+                if (key.isNotBlank() && value > 0L) {
+                    result[key] = value
+                }
+            }
+            result
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    companion object {
+        private const val MAX_READ_WATERMARKS = 500
     }
 }

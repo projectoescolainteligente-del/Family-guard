@@ -14,11 +14,19 @@ import androidx.work.WorkerParameters
 import com.example.R
 import com.example.data.local.AppPreferences
 import com.example.data.local.FamilyGuardDatabase
+import com.example.data.model.AlertEvent
 import com.example.data.model.UserRole
 import com.example.util.CallLogHelper
+import com.example.util.DeviceInfoHelper
+import com.example.util.LocationHelper
+import com.example.util.ParentAlertNotifier
+import com.example.util.UsageStatsHelper
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.Query
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.tasks.await
@@ -48,14 +56,23 @@ class SyncWorker(
                 val json = JSONObject(event.payloadJson)
                 when (event.eventType) {
                     "NOTIFICATION" -> {
+                        val rawDirection = json.optString("direction", "INCOMING")
+                        val safeDirection = if (rawDirection.equals("OUTGOING", ignoreCase = true)) "OUTGOING" else "INCOMING"
+                        val allowedCategories = setOf("SOCIAL", "MESSAGE", "SYSTEM", "SAFETY", "EDUCATION", "OTHER")
+                        val rawCategory = json.optString("category", "OTHER")
+                        val safeCategory = if (rawCategory in allowedCategories) rawCategory else "OTHER"
+                        val safeAppName = json.optString("appName", "Aplicação").trim().ifBlank { "Aplicação" }.take(60)
+                        val safePreview = json.optString("contentPreview", "Notificação partilhada").take(240)
+                        val safePackage = json.optString("packageName").trim().take(160).takeIf { it.isNotBlank() }
                         val map = mapOf(
                             "userId" to targetOwner,
-                            "childId" to json.optString("childId", "default"),
-                            "appName" to json.optString("appName", "Aplicação"),
-                            "packageName" to json.optString("packageName").takeIf { it.isNotBlank() },
-                            "category" to json.optString("category", "OTHER"),
-                            "contentPreview" to json.optString("contentPreview", "Notificação partilhada"),
+                            "childId" to json.optString("childId", "default").ifBlank { "default" }.take(128),
+                            "appName" to safeAppName,
+                            "packageName" to safePackage,
+                            "category" to safeCategory,
+                            "contentPreview" to safePreview,
                             "sensitiveFiltered" to json.optBoolean("sensitiveFiltered", true),
+                            "direction" to safeDirection,
                             "timestampMs" to json.optLong("timestampMs", System.currentTimeMillis()),
                             "createdAt" to FieldValue.serverTimestamp()
                         ).filterValues { it != null }
@@ -93,47 +110,195 @@ class SyncWorker(
             dao.pruneSyncQueue()
             dao.pruneAuditLogs()
 
-            // Sync new call logs from child device when explicitly authorized
             val prefsStore = AppPreferences(applicationContext)
             val prefs = prefsStore.prefsFlow.first()
+
             if (prefs.selectedRole == UserRole.CHILD.name &&
                 !prefs.pairedParentUid.isNullOrBlank() &&
-                !prefs.pairedChildId.isNullOrBlank() &&
-                CallLogHelper.hasCallLogPermission(applicationContext)
+                !prefs.pairedChildId.isNullOrBlank()
             ) {
-                val newCalls = CallLogHelper.readRecentCallLogs(applicationContext, limit = 50)
-                    .filter { it.timestampMs > prefs.lastSyncedCallTimestampMs }
-                    .sortedBy { it.timestampMs }
-                var maxTs = prefs.lastSyncedCallTimestampMs
-                for (entry in newCalls) {
-                    val safeTs = entry.timestampMs.coerceAtLeast(1L)
-                    val phoneHash = (entry.phoneNumber.hashCode().toLong() and 0xffffffffL).toString(16)
-                    val docId = "call_${safeTs}_$phoneHash"
-                    val map = mapOf(
-                        "userId" to prefs.pairedParentUid,
-                        "childId" to prefs.pairedChildId,
-                        "phoneNumber" to entry.phoneNumber.take(40),
-                        "contactName" to entry.contactName?.take(80),
-                        "callType" to entry.callType.name,
-                        "durationSeconds" to entry.durationSeconds.coerceIn(0, 86400),
-                        "timestampMs" to safeTs,
-                        "createdAt" to FieldValue.serverTimestamp()
-                    ).filterValues { it != null }
-                    try {
-                        db.collection("users").document(prefs.pairedParentUid)
-                            .collection("callLogs")
+                val parentUid = prefs.pairedParentUid
+                val childId = prefs.pairedChildId
+                val nowMs = System.currentTimeMillis()
+                val battery = DeviceInfoHelper.getBatterySnapshot(applicationContext)
+                val telemetryUpdates = mutableMapOf<String, Any>(
+                    "online" to DeviceInfoHelper.isOnline(applicationContext),
+                    "batteryPercent" to battery.percent,
+                    "charging" to battery.charging,
+                    "lastSyncMs" to nowMs,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+
+                // Sync real daily screen time & per-app usage when explicitly authorized
+                if (UsageStatsHelper.hasUsageStatsPermission(applicationContext)) {
+                    val usageReport = UsageStatsHelper.readTodayUsage(applicationContext, maxApps = 15)
+                    telemetryUpdates["dailyScreenTimeMinutes"] = usageReport.totalMinutesToday
+                    for (entry in usageReport.apps) {
+                        val pkgHash = (entry.packageName.hashCode().toLong() and 0xffffffffL).toString(16)
+                        val docId = "usage_${childId}_$pkgHash"
+                        val appRef = db.collection("users").document(parentUid)
+                            .collection("appUsage")
                             .document(docId)
-                            .set(map)
-                            .await()
-                        if (safeTs > maxTs) maxTs = safeTs
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        Log.w(TAG, "Skipped call log $docId: ${e.message}")
+                        try {
+                            appRef.update(
+                                mapOf(
+                                    "appName" to entry.appName,
+                                    "packageName" to entry.packageName,
+                                    "category" to entry.category.name,
+                                    "minutesToday" to entry.minutesToday,
+                                    "weeklyMinutes" to entry.minutesToday.coerceAtMost(10080),
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            ).await()
+                        } catch (e: FirebaseFirestoreException) {
+                            if (e.code == FirebaseFirestoreException.Code.NOT_FOUND) {
+                                try {
+                                    appRef.set(
+                                        mapOf(
+                                            "userId" to parentUid,
+                                            "childId" to childId,
+                                            "appName" to entry.appName,
+                                            "packageName" to entry.packageName,
+                                            "category" to entry.category.name,
+                                            "minutesToday" to entry.minutesToday,
+                                            "weeklyMinutes" to entry.minutesToday.coerceAtMost(10080),
+                                            "dailyLimitMinutes" to 0,
+                                            "blockedDuringStudy" to false,
+                                            "blockedDuringRest" to false,
+                                            "newlyInstalled" to false,
+                                            "createdAt" to FieldValue.serverTimestamp(),
+                                            "updatedAt" to FieldValue.serverTimestamp()
+                                        )
+                                    ).await()
+                                } catch (createErr: CancellationException) {
+                                    throw createErr
+                                } catch (createErr: Exception) {
+                                    Log.w(TAG, "Skipped appUsage create $docId: ${createErr.message}")
+                                }
+                            } else {
+                                Log.w(TAG, "Skipped appUsage update $docId: ${e.message}")
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Skipped appUsage $docId: ${e.message}")
+                        }
                     }
                 }
-                if (maxTs > prefs.lastSyncedCallTimestampMs) {
-                    prefsStore.setLastSyncedCallTimestampMs(maxTs)
+
+                // Periodic GPS update when user enabled automatic location sharing and granted permission
+                if (prefs.autoLocationSyncEnabled && LocationHelper.hasLocationPermission(applicationContext)) {
+                    val geo = LocationHelper.getCurrentLocation(applicationContext)
+                    if (geo != null) {
+                        telemetryUpdates["lastLatitude"] = geo.latitude
+                        telemetryUpdates["lastLongitude"] = geo.longitude
+                        telemetryUpdates["lastLocationLabel"] = "Localização periódica"
+                        telemetryUpdates["lastLocationTimeMs"] = nowMs
+                        try {
+                            db.collection("users").document(parentUid)
+                                .collection("locationHistory")
+                                .document("loc_$nowMs")
+                                .set(
+                                    mapOf(
+                                        "userId" to parentUid,
+                                        "childId" to childId,
+                                        "latitude" to geo.latitude,
+                                        "longitude" to geo.longitude,
+                                        "accuracyMeters" to geo.accuracyMeters.toDouble(),
+                                        "label" to "Actualização periódica",
+                                        "recordedAtMs" to nowMs,
+                                        "createdAt" to FieldValue.serverTimestamp()
+                                    )
+                                ).await()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Skipped periodic locationHistory write: ${e.message}")
+                        }
+                    }
+                }
+
+                // Push updated battery / online / screen-time / GPS telemetry onto own child doc
+                try {
+                    db.collection("users").document(parentUid)
+                        .collection("children")
+                        .document(childId)
+                        .update(telemetryUpdates)
+                        .await()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "Skipped child telemetry update: ${e.message}")
+                }
+
+                // Sync new call logs from child device when explicitly authorized
+                if (CallLogHelper.hasCallLogPermission(applicationContext)) {
+                    val newCalls = CallLogHelper.readRecentCallLogs(applicationContext, limit = 50)
+                        .filter { it.timestampMs > prefs.lastSyncedCallTimestampMs }
+                        .sortedBy { it.timestampMs }
+                    var maxTs = prefs.lastSyncedCallTimestampMs
+                    for (entry in newCalls) {
+                        val safeTs = entry.timestampMs.coerceAtLeast(1L)
+                        val phoneHash = (entry.phoneNumber.hashCode().toLong() and 0xffffffffL).toString(16)
+                        val docId = "call_${safeTs}_$phoneHash"
+                        val map = mapOf(
+                            "userId" to parentUid,
+                            "childId" to childId,
+                            "phoneNumber" to entry.phoneNumber.take(40),
+                            "contactName" to entry.contactName?.take(80),
+                            "callType" to entry.callType.name,
+                            "durationSeconds" to entry.durationSeconds.coerceIn(0, 86400),
+                            "timestampMs" to safeTs,
+                            "createdAt" to FieldValue.serverTimestamp()
+                        ).filterValues { it != null }
+                        try {
+                            db.collection("users").document(parentUid)
+                                .collection("callLogs")
+                                .document(docId)
+                                .set(map)
+                                .await()
+                            if (safeTs > maxTs) maxTs = safeTs
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Skipped call log $docId: ${e.message}")
+                        }
+                    }
+                    if (maxTs > prefs.lastSyncedCallTimestampMs) {
+                        prefsStore.setLastSyncedCallTimestampMs(maxTs)
+                    }
+                }
+            } else if (prefs.selectedRole == UserRole.PARENT.name &&
+                ParentAlertNotifier.hasPostNotificationsPermission(applicationContext)
+            ) {
+                // Background alert notification check exclusively in Parent Mode
+                try {
+                    val userSnap = db.collection("users").document(uid).get().await()
+                    val ownerUid = userSnap.getString("linkedFamilyOwnerUid")?.takeIf { it.isNotBlank() } ?: uid
+                    val alertSnap = db.collection("users").document(ownerUid)
+                        .collection("alerts")
+                        .orderBy("createdAtMs", Query.Direction.DESCENDING)
+                        .limit(15)
+                        .get()
+                        .await()
+                    val newAlerts = alertSnap.toObjects(
+                        AlertEvent::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).filter { !it.acknowledged && it.createdAtMs > prefs.lastNotifiedAlertMs }
+                        .sortedBy { it.createdAtMs }
+
+                    var maxAlertMs = prefs.lastNotifiedAlertMs
+                    for (alert in newAlerts) {
+                        ParentAlertNotifier.notifyAlert(applicationContext, alert)
+                        if (alert.createdAtMs > maxAlertMs) maxAlertMs = alert.createdAtMs
+                    }
+                    if (maxAlertMs > prefs.lastNotifiedAlertMs) {
+                        prefsStore.setLastNotifiedAlertMs(maxAlertMs)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "Skipped background parent alert check: ${e.message}")
                 }
             }
 

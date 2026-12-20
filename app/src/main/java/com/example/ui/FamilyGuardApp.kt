@@ -1,6 +1,10 @@
 package com.example.ui
 
+import android.Manifest
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -34,6 +38,7 @@ import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Warning
@@ -46,6 +51,7 @@ import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
@@ -105,6 +111,8 @@ import com.example.auth.findActivity
 import com.example.auth.signOutSafely
 import com.example.data.local.AppPreferences
 import com.example.data.model.AccountStatus
+import com.example.data.model.AlertSeverity
+import com.example.data.model.AlertType
 import com.example.data.model.ChildProfile
 import com.example.ui.screens.AccountSuspendedScreen
 import com.example.ui.screens.AdminPanelScreen
@@ -112,7 +120,10 @@ import com.example.data.model.UserRole
 import com.example.data.repository.FamilyGuardRepository
 import com.example.data.repository.ParentalAiRepository
 import com.example.security.BiometricHelper
+import com.example.util.ContactThreadGrouper
+import com.example.util.ParentAlertNotifier
 import com.example.ui.FamilyGuardViewModel
+import com.example.ui.components.FamilyGuardLogoMark
 import com.example.ui.components.OfflineStatusBanner
 import com.example.ui.screens.AlertsScreen
 import com.example.ui.screens.AppsAndScreenTimeScreen
@@ -128,7 +139,10 @@ import com.example.ui.screens.ReportsAndAiScreen
 import com.example.ui.screens.TrialLimitDialog
 import com.example.ui.screens.WelcomeAuthScreen
 import com.example.ui.theme.AlertRed
+import com.example.ui.theme.BrandTeal
 import com.example.ui.theme.ElectricBlue
+import com.example.ui.theme.PureWhite
+import com.example.ui.theme.SoftMint
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -145,13 +159,13 @@ enum class ParentNavDestination(
 ) {
     HOME("home", "Início", Icons.Rounded.Home, Icons.Outlined.Home),
     NOTIFICATIONS("notifications", "Notificações", Icons.Rounded.Notifications, Icons.Outlined.Notifications),
-    LOCATION("location", "Localização", Icons.Rounded.LocationOn, Icons.Outlined.LocationOn),
+    LOCATION("location", "Mapa", Icons.Rounded.LocationOn, Icons.Outlined.LocationOn),
     APPS("apps", "Aplicações", Icons.Rounded.Apps, Icons.Outlined.Apps),
-    SCREEN_TIME("screen_time", "Tempo de ecrã", Icons.Rounded.Schedule, Icons.Outlined.Schedule),
+    SCREEN_TIME("screen_time", "Controlo parental", Icons.Rounded.Group, Icons.Outlined.Group),
     ALERTS("alerts", "Alertas", Icons.Rounded.Warning, Icons.Outlined.Warning),
     REPORTS("reports", "Relatórios", Icons.Rounded.BarChart, Icons.Outlined.BarChart),
     FAMILY("family", "Família", Icons.Rounded.Group, Icons.Outlined.Group),
-    SETTINGS("settings", "Definições", Icons.Rounded.Settings, Icons.Outlined.Settings)
+    SETTINGS("settings", "Perfil", Icons.Rounded.Person, Icons.Outlined.Person)
 }
 
 @Composable
@@ -275,7 +289,52 @@ private fun AuthenticatedShell(
     var showAdminPanel by remember { mutableStateOf(viewModel.isAdmin) }
 
     val role = UserRole.fromRaw(prefs.selectedRole)
+    var askedPostNotifPermission by remember { mutableStateOf(false) }
+    val postNotifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { /* Parent can still see alerts inside the app if denied */ }
+
+    LaunchedEffect(role) {
+        if (role == UserRole.CHILD) {
+            isBiometricUnlocked = false
+            focusedNotifsChildId = null
+            if (currentTab == ParentNavDestination.NOTIFICATIONS) {
+                currentTab = ParentNavDestination.HOME
+            }
+        } else {
+            ParentAlertNotifier.ensureChannels(context)
+            if (
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                !askedPostNotifPermission &&
+                !ParentAlertNotifier.hasPostNotificationsPermission(context)
+            ) {
+                askedPostNotifPermission = true
+                postNotifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    LaunchedEffect(role, alerts, prefs.lastNotifiedAlertMs) {
+        if (role != UserRole.PARENT) return@LaunchedEffect
+        val pending = alerts.filter { !it.acknowledged && it.createdAtMs > prefs.lastNotifiedAlertMs }
+        if (pending.isEmpty()) return@LaunchedEffect
+        val maxCreated = pending.maxOf { it.createdAtMs }
+        if (prefs.lastNotifiedAlertMs == 0L) {
+            val recentCutoff = System.currentTimeMillis() - 10 * 60 * 1000L
+            pending.filter {
+                it.createdAtMs >= recentCutoff &&
+                    (it.alertType == AlertType.SOS.name || it.severity == AlertSeverity.CRITICAL.name)
+            }.sortedBy { it.createdAtMs }.forEach { ParentAlertNotifier.notifyAlert(context, it) }
+        } else {
+            pending.sortedBy { it.createdAtMs }.forEach { ParentAlertNotifier.notifyAlert(context, it) }
+        }
+        viewModel.markAlertNotified(maxCreated)
+    }
     val unreadAlerts = alerts.count { !it.acknowledged }
+    val unreadNotifications = remember(notifications, prefs.readThreadWatermarks) {
+        ContactThreadGrouper.countUnreadNotifications(notifications, prefs.readThreadWatermarks)
+    }
+    val deviceTrialReused by viewModel.deviceTrialReused.collectAsStateWithLifecycle()
     val trialDaysLeft = userProfile?.takeIf {
         !viewModel.isAdmin && it.accountStatus == AccountStatus.TRIAL.name && !it.isTrialExpired()
     }?.remainingTrialDays()
@@ -439,6 +498,8 @@ private fun AuthenticatedShell(
                     onClaimPairingCode = { viewModel.claimPairingCode(it) },
                     onTriggerSos = { viewModel.triggerSos() },
                     onSyncCallLogs = { viewModel.syncCallLogsNow() },
+                    onSyncTelemetry = { viewModel.syncChildTelemetryNow() },
+                    onToggleAutoLocationSync = { viewModel.setAutoLocationSync(it) },
                     onSwitchToParentMode = { viewModel.setRole(UserRole.PARENT) },
                     onSignOut = performSignOut,
                     modifier = Modifier.weight(1f)
@@ -510,9 +571,12 @@ private fun AuthenticatedShell(
                         focusedNotifsChildId = null
                         currentTab = ParentNavDestination.SETTINGS
                     },
-                    onShareNotification = { childId, app, cat, text, allowPreview ->
-                        viewModel.shareNotificationManually(childId, app, cat, text, allowPreview)
+                    onShareNotification = { childId, app, cat, text, allowPreview, direction ->
+                        viewModel.shareNotificationManually(childId, app, cat, text, allowPreview, direction)
                     },
+                    readThreadWatermarks = prefs.readThreadWatermarks,
+                    onMarkThreadsRead = { viewModel.markNotificationThreadsRead(it) },
+                    deviceTrialReused = deviceTrialReused,
                     focusedDeviceName = focusedNotifsChild.name,
                     modifier = Modifier.weight(1f)
                 )
@@ -522,13 +586,13 @@ private fun AuthenticatedShell(
     }
 
     val drawerState = rememberDrawerState(DrawerValue.Closed)
+    // Official 4-item commercial bottom navigation bar matching all 3 attached references
     val bottomItems = remember {
         listOf(
             ParentNavDestination.HOME,
-            ParentNavDestination.NOTIFICATIONS,
             ParentNavDestination.LOCATION,
-            ParentNavDestination.APPS,
-            ParentNavDestination.ALERTS
+            ParentNavDestination.SCREEN_TIME,
+            ParentNavDestination.SETTINGS
         )
     }
 
@@ -551,17 +615,14 @@ private fun AuthenticatedShell(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(ElectricBlue),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(Icons.Rounded.Shield, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
-                            }
+                            FamilyGuardLogoMark(
+                                size = 34.dp,
+                                outlined = false,
+                                shieldColor = BrandTeal,
+                                figureColor = PureWhite
+                            )
                             Column {
-                                Text("FAMILY GUARD", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                Text("Family Guard", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                                 Text("Modo Pai", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
@@ -580,9 +641,15 @@ private fun AuthenticatedShell(
                                         contentDescription = dest.labelPt
                                     )
                                 },
-                                badge = if (dest == ParentNavDestination.ALERTS && unreadAlerts > 0) {
-                                    { Badge { Text("$unreadAlerts") } }
-                                } else null,
+                                badge = when {
+                                    dest == ParentNavDestination.ALERTS && unreadAlerts > 0 -> {
+                                        { Badge { Text("$unreadAlerts") } }
+                                    }
+                                    dest == ParentNavDestination.NOTIFICATIONS && unreadNotifications > 0 -> {
+                                        { Badge { Text("$unreadNotifications") } }
+                                    }
+                                    else -> null
+                                },
                                 modifier = Modifier.testTag("drawer_item_${dest.route}")
                             )
                         }
@@ -593,55 +660,138 @@ private fun AuthenticatedShell(
             Scaffold(
                 contentWindowInsets = WindowInsets.safeDrawing,
                 topBar = {
-                    TopAppBar(
-                        title = {
-                            Text(
-                                text = currentTab.labelPt,
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold
-                            )
-                        },
-                        navigationIcon = {
-                            if (!isExpanded) {
-                                IconButton(
-                                    onClick = { scope.launch { drawerState.open() } },
-                                    modifier = Modifier.testTag("open_menu_drawer_button")
+                    val useSolidTealHeader = currentTab == ParentNavDestination.SCREEN_TIME || currentTab == ParentNavDestination.APPS
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        TopAppBar(
+                            title = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Icon(Icons.Rounded.Menu, contentDescription = "Abrir menu")
-                                }
-                            }
-                        },
-                        actions = {
-                            if (viewModel.isAdmin) {
-                                IconButton(
-                                    onClick = { showAdminPanel = true },
-                                    modifier = Modifier.testTag("topbar_admin_button")
-                                ) {
-                                    Icon(
-                                        Icons.Rounded.AdminPanelSettings,
-                                        contentDescription = "Painel Administrador",
-                                        tint = ElectricBlue
+                                    FamilyGuardLogoMark(
+                                        size = 28.dp,
+                                        outlined = useSolidTealHeader,
+                                        shieldColor = if (useSolidTealHeader) PureWhite else BrandTeal,
+                                        figureColor = PureWhite
+                                    )
+                                    if (useSolidTealHeader) {
+                                        Box(
+                                            modifier = Modifier
+                                                .width(1.dp)
+                                                .height(18.dp)
+                                                .background(PureWhite.copy(alpha = 0.45f))
+                                        )
+                                    }
+                                    Text(
+                                        text = "Family Guard",
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (useSolidTealHeader) PureWhite else MaterialTheme.colorScheme.onSurface
                                     )
                                 }
-                            }
-                            IconButton(
-                                onClick = { currentTab = ParentNavDestination.SETTINGS },
-                                modifier = Modifier.testTag("topbar_settings_button")
-                            ) {
-                                Icon(Icons.Rounded.Settings, contentDescription = "Definições")
-                            }
-                        },
-                        colors = TopAppBarDefaults.topAppBarColors(
-                            containerColor = MaterialTheme.colorScheme.background
+                            },
+                            navigationIcon = {
+                                if (!isExpanded) {
+                                    IconButton(
+                                        onClick = { scope.launch { drawerState.open() } },
+                                        modifier = Modifier.testTag("open_menu_drawer_button")
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Menu,
+                                            contentDescription = "Abrir menu",
+                                            tint = if (useSolidTealHeader) PureWhite else MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                            },
+                            actions = {
+                                if (viewModel.isAdmin) {
+                                    IconButton(
+                                        onClick = { showAdminPanel = true },
+                                        modifier = Modifier.testTag("topbar_admin_button")
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.AdminPanelSettings,
+                                            contentDescription = "Painel Administrador",
+                                            tint = if (useSolidTealHeader) PureWhite else BrandTeal
+                                        )
+                                    }
+                                }
+                                if (unreadAlerts > 0 && currentTab != ParentNavDestination.ALERTS) {
+                                    IconButton(onClick = { currentTab = ParentNavDestination.ALERTS }) {
+                                        BadgedBox(badge = { Badge(containerColor = AlertRed) { Text("$unreadAlerts") } }) {
+                                            Icon(
+                                                Icons.Rounded.Notifications,
+                                                contentDescription = "Alertas",
+                                                tint = if (useSolidTealHeader) PureWhite else MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { currentTab = ParentNavDestination.SETTINGS },
+                                    modifier = Modifier.testTag("topbar_settings_button")
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Settings,
+                                        contentDescription = "Definições e perfil",
+                                        tint = if (useSolidTealHeader) PureWhite else MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            },
+                            colors = TopAppBarDefaults.topAppBarColors(
+                                containerColor = if (useSolidTealHeader) BrandTeal else MaterialTheme.colorScheme.surface
+                            )
                         )
-                    )
+                        if (!useSolidTealHeader) {
+                            HorizontalDivider(
+                                thickness = 1.dp,
+                                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)
+                            )
+                        }
+                        // Clean Sub-header for secondary focus screens (matches Reference 2 & 3)
+                        if (currentTab != ParentNavDestination.HOME) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(MaterialTheme.colorScheme.surface)
+                                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                IconButton(onClick = { currentTab = ParentNavDestination.HOME }) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                        contentDescription = "Voltar ao Início",
+                                        tint = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                                Text(
+                                    text = when (currentTab) {
+                                        ParentNavDestination.LOCATION -> "Localização familiar"
+                                        ParentNavDestination.SCREEN_TIME -> "Controlo parental"
+                                        ParentNavDestination.FAMILY -> "Gestão familiar"
+                                        ParentNavDestination.SETTINGS -> "Perfil e subscrição"
+                                        else -> currentTab.labelPt
+                                    },
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            HorizontalDivider(
+                                thickness = 1.dp,
+                                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
+                            )
+                        }
+                    }
                 },
                 bottomBar = {
                     if (!isExpanded) {
                         Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
                             HorizontalDivider(
                                 thickness = 1.dp,
-                                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
+                                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.75f)
                             )
                             NavigationBar(
                                 windowInsets = WindowInsets.navigationBars,
@@ -649,7 +799,20 @@ private fun AuthenticatedShell(
                                 tonalElevation = 0.dp
                             ) {
                                 bottomItems.forEach { dest ->
-                                    val selected = currentTab == dest
+                                    val selected = when (dest) {
+                                        ParentNavDestination.SCREEN_TIME ->
+                                            currentTab == ParentNavDestination.SCREEN_TIME ||
+                                                currentTab == ParentNavDestination.FAMILY ||
+                                                currentTab == ParentNavDestination.APPS
+                                        else -> currentTab == dest
+                                    }
+                                    val shortLabel = when (dest) {
+                                        ParentNavDestination.HOME -> "Início"
+                                        ParentNavDestination.LOCATION -> "Mapa"
+                                        ParentNavDestination.SCREEN_TIME -> "Família"
+                                        ParentNavDestination.SETTINGS -> "Perfil"
+                                        else -> dest.labelPt
+                                    }
                                     NavigationBarItem(
                                         selected = selected,
                                         onClick = { currentTab = dest },
@@ -662,15 +825,21 @@ private fun AuthenticatedShell(
                                         ),
                                         icon = {
                                             val iconVector = if (selected) dest.selectedIcon else dest.unselectedIcon
-                                            if (dest == ParentNavDestination.ALERTS && unreadAlerts > 0) {
+                                            if (dest == ParentNavDestination.SCREEN_TIME && unreadAlerts > 0) {
                                                 BadgedBox(badge = { Badge(containerColor = AlertRed) { Text("$unreadAlerts") } }) {
-                                                    Icon(iconVector, contentDescription = dest.labelPt)
+                                                    Icon(iconVector, contentDescription = shortLabel)
                                                 }
                                             } else {
-                                                Icon(iconVector, contentDescription = dest.labelPt)
+                                                Icon(iconVector, contentDescription = shortLabel)
                                             }
                                         },
-                                        label = { Text(dest.labelPt, maxLines = 1) },
+                                        label = {
+                                            Text(
+                                                text = shortLabel,
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                                maxLines = 1
+                                            )
+                                        },
                                         modifier = Modifier.testTag("bottom_nav_${dest.route}")
                                     )
                                 }
@@ -762,7 +931,8 @@ private fun AuthenticatedShell(
                                         viewModel.selectChild(child.id)
                                         focusedNotifsChildId = child.id
                                     },
-                                    onOpenAiReports = { currentTab = ParentNavDestination.REPORTS }
+                                    onOpenAiReports = { currentTab = ParentNavDestination.REPORTS },
+                                    unreadNotificationCount = unreadNotifications
                                 )
                                 ParentNavDestination.NOTIFICATIONS -> NotificationsScreen(
                                     activeChild = activeChild,
@@ -772,14 +942,19 @@ private fun AuthenticatedShell(
                                     trialDaysLeft = trialDaysLeft,
                                     paidDaysLeft = paidDaysLeft,
                                     onOpenBilling = { currentTab = ParentNavDestination.SETTINGS },
-                                    onShareNotification = { childId, app, cat, text, allowPreview ->
-                                        viewModel.shareNotificationManually(childId, app, cat, text, allowPreview)
-                                    }
+                                    onShareNotification = { childId, app, cat, text, allowPreview, direction ->
+                                        viewModel.shareNotificationManually(childId, app, cat, text, allowPreview, direction)
+                                    },
+                                    readThreadWatermarks = prefs.readThreadWatermarks,
+                                    onMarkThreadsRead = { viewModel.markNotificationThreadsRead(it) },
+                                    deviceTrialReused = deviceTrialReused
                                 )
                                 ParentNavDestination.LOCATION -> LocationScreen(
                                     activeChild = activeChild,
                                     safeZones = safeZones,
                                     locationHistory = locationHistory,
+                                    children = children,
+                                    onSelectChild = { viewModel.selectChild(it) },
                                     onRequestRefresh = { viewModel.requestLocationRefresh(it) },
                                     onAddSafeZone = { c, n, t, lat, lng, rad, en, ex ->
                                         viewModel.addSafeZone(c, n, t, lat, lng, rad, en, ex)
@@ -798,7 +973,9 @@ private fun AuthenticatedShell(
                                             c.id, c.name, lim, study, bed,
                                             c.sharingNotifications, c.sharingLocation, c.sharingAppUsage
                                         )
-                                    }
+                                    },
+                                    onOpenAlerts = { currentTab = ParentNavDestination.ALERTS },
+                                    onOpenFamilyManagement = { currentTab = ParentNavDestination.FAMILY }
                                 )
                                 ParentNavDestination.SCREEN_TIME -> AppsAndScreenTimeScreen(
                                     isScreenTimeTab = true,
@@ -812,7 +989,9 @@ private fun AuthenticatedShell(
                                             c.id, c.name, lim, study, bed,
                                             c.sharingNotifications, c.sharingLocation, c.sharingAppUsage
                                         )
-                                    }
+                                    },
+                                    onOpenAlerts = { currentTab = ParentNavDestination.ALERTS },
+                                    onOpenFamilyManagement = { currentTab = ParentNavDestination.FAMILY }
                                 )
                                 ParentNavDestination.ALERTS -> AlertsScreen(
                                     alerts = alerts,

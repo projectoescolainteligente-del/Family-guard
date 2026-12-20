@@ -448,6 +448,7 @@ fun AccountSuspendedScreen(
 @Composable
 fun NotificationsTrialExpiredBanner(
     onOpenBilling: (() -> Unit)? = null,
+    deviceTrialReused: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     Card(
@@ -478,13 +479,21 @@ fun NotificationsTrialExpiredBanner(
                 )
             }
             Text(
-                text = "Período de teste de 5 dias terminado",
+                text = if (deviceTrialReused) {
+                    "Teste de 5 dias já utilizado neste dispositivo"
+                } else {
+                    "Período de teste de 5 dias terminado"
+                },
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 textAlign = TextAlign.Center
             )
             Text(
-                text = "A sua conta continua activa para localização GPS, zonas seguras, botão SOS, controlo de aplicações e relatórios. Para voltar a visualizar as notificações partilhadas, renove a subscrição (100 MZN / 30 dias) ou peça ao administrador para activar a sua conta.",
+                text = if (deviceTrialReused) {
+                    "Este telemóvel já utilizou o teste gratuito de 5 dias com outra conta. Terminar sessão, apagar dados ou entrar com outro e-mail não renova o teste. Para aceder às notificações partilhadas, active a subscrição (200 MZN / 30 dias)."
+                } else {
+                    "A sua conta continua activa para localização GPS, zonas seguras, botão SOS, controlo de aplicações e relatórios. Para voltar a visualizar as notificações partilhadas, renove a subscrição (200 MZN / 30 dias) ou peça ao administrador para activar a sua conta."
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center

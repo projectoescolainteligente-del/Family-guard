@@ -23,12 +23,12 @@ import org.junit.Test
 class BillingApiClientTest {
 
     @Test
-    fun `authorized live checkout uses HTTPS worker and exact 100 MZN 30d individual plan`() {
+    fun `authorized live checkout uses HTTPS worker and exact 200 MZN 30d individual plan`() {
         assertTrue(BILLING_CHECKOUT_ENABLED)
         assertEquals("https://steep-disk-42e2.masquil0000.workers.dev", BILLING_WORKER_BASE_URL)
         assertTrue(BILLING_WORKER_BASE_URL.startsWith("https://"))
-        assertEquals("individual_100mzn_30d", BILLING_PLAN_ID)
-        assertEquals(100, BILLING_AMOUNT_MZN)
+        assertEquals("individual_200mzn_30d", BILLING_PLAN_ID)
+        assertEquals(200, BILLING_AMOUNT_MZN)
         assertEquals("MZN", BILLING_CURRENCY)
         assertEquals(30, BILLING_DURATION_DAYS)
     }
@@ -40,7 +40,7 @@ class BillingApiClientTest {
             configured = true,
             livePaymentsEnabled = true,
             rateLimiterConfigured = true,
-            price = 100,
+            price = 200,
             currency = "MZN",
             validityDays = 30,
             mode = "individual"
@@ -49,6 +49,7 @@ class BillingApiClientTest {
         assertFalse(valid.copy(livePaymentsEnabled = false).canAcceptLiveCheckout)
         assertFalse(valid.copy(configured = false).canAcceptLiveCheckout)
         assertFalse(valid.copy(serverOnline = false).canAcceptLiveCheckout)
+        assertFalse(valid.copy(price = 100).canAcceptLiveCheckout)
         assertFalse(valid.copy(price = 50).canAcceptLiveCheckout)
         assertFalse(valid.copy(currency = "USD").canAcceptLiveCheckout)
         assertFalse(valid.copy(validityDays = 60).canAcceptLiveCheckout)

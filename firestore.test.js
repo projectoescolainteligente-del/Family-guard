@@ -5,6 +5,28 @@ const {
 } = require("@firebase/rules-unit-testing");
 const { test, before, after, beforeEach } = require("node:test");
 const fs = require("node:fs");
+const crypto = require("node:crypto");
+
+function deviceHashFor(seed) {
+  return crypto.createHash("sha256").update(`family_guard_trial_v1:${seed}`).digest("hex");
+}
+
+function createUserWithTrial(db, uid, userData, deviceSeed = uid) {
+  const hash = userData.trialDeviceHash || deviceHashFor(deviceSeed);
+  const batch = db.batch();
+  batch.set(db.collection("deviceTrials").doc(hash), {
+    deviceHash: hash,
+    firstUserId: uid,
+    trialStartedAtMs: userData.trialStartedAtMs,
+    trialEndsAtMs: userData.trialEndsAtMs,
+    createdAt: userData.createdAt,
+  });
+  batch.set(db.collection("users").doc(uid), {
+    ...userData,
+    trialDeviceHash: hash,
+  });
+  return batch.commit();
+}
 
 let testEnv;
 const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
@@ -15,7 +37,8 @@ const ADMIN_UID = "admin_masquil";
 const BILLING_UID = "ts8JSeZT1XTvpFOHR6AO1snq3BC3";
 const PASSWORD_OTHER_UID = "password_stranger";
 const PERIOD_30D_MS = 2592000000;
-const PLAN_ID = "individual_100mzn_30d";
+const PLAN_ID = "individual_200mzn_30d";
+const LEGACY_PLAN_ID = "individual_100mzn_30d";
 
 const [emulatorHost, emulatorPortStr] = (process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085").split(":");
 const emulatorPort = parseInt(emulatorPortStr, 10);
@@ -80,7 +103,7 @@ test("Owner can create/update profile and child records; other users are isolate
   const trialEnd = trialStart + 432000000;
 
   await assertSucceeds(
-    aliceDb.collection("users").doc(PARENT_UID).set({
+    createUserWithTrial(aliceDb, PARENT_UID, {
       userId: PARENT_UID,
       displayName: "Ana Silva",
       email: "ana@example.com",
@@ -514,7 +537,7 @@ test("Admin RBAC, 5-day free trial enforcement, notification lock after expiry, 
   );
 
   await assertSucceeds(
-    aliceDb.collection("users").doc(PARENT_UID).set({
+    createUserWithTrial(aliceDb, PARENT_UID, {
       userId: PARENT_UID,
       displayName: "Ana Silva",
       email: "ana@example.com",
@@ -737,7 +760,7 @@ test("Billing technical UID manages 100 MZN / 30d subscriptions and orders with 
   const endMs = startMs + PERIOD_30D_MS;
 
   await assertSucceeds(
-    aliceDb.collection("users").doc(PARENT_UID).set({
+    createUserWithTrial(aliceDb, PARENT_UID, {
       userId: PARENT_UID,
       displayName: "Alice",
       role: "PARENT",
@@ -755,7 +778,7 @@ test("Billing technical UID manages 100 MZN / 30d subscriptions and orders with 
       orderId: "ord_001",
       userId: PARENT_UID,
       planId: PLAN_ID,
-      amountMzn: 100,
+      amountMzn: 200,
       currency: "MZN",
       durationDays: 30,
       status: "PENDING",
@@ -783,7 +806,7 @@ test("Billing technical UID manages 100 MZN / 30d subscriptions and orders with 
     billDb.collection("billingSubscriptions").doc(PARENT_UID).set({
       userId: PARENT_UID,
       planId: PLAN_ID,
-      amountMzn: 100,
+      amountMzn: 200,
       currency: "MZN",
       durationDays: 30,
       status: "ACTIVE",
@@ -835,7 +858,7 @@ test("Billing technical UID has zero access to family data, pairing, invites, or
 
   // Seed family data & invites
   await assertSucceeds(
-    aliceDb.collection("users").doc(PARENT_UID).set({
+    createUserWithTrial(aliceDb, PARENT_UID, {
       userId: PARENT_UID,
       displayName: "Ana Silva",
       email: "ana@example.com",
@@ -953,7 +976,7 @@ test("Other email/password accounts and non-Google providers are blocked from al
     billDb.collection("billingSubscriptions").doc(PASSWORD_OTHER_UID).set({
       userId: PASSWORD_OTHER_UID,
       planId: PLAN_ID,
-      amountMzn: 100,
+      amountMzn: 200,
       currency: "MZN",
       durationDays: 30,
       status: "ACTIVE",
@@ -1014,7 +1037,7 @@ test("Google clients can read only own subscription/orders and cannot tamper wit
   const endMs = startMs + PERIOD_30D_MS;
 
   await assertSucceeds(
-    aliceDb.collection("users").doc(PARENT_UID).set({
+    createUserWithTrial(aliceDb, PARENT_UID, {
       userId: PARENT_UID,
       displayName: "Alice",
       role: "PARENT",
@@ -1026,7 +1049,7 @@ test("Google clients can read only own subscription/orders and cannot tamper wit
     })
   );
   await assertSucceeds(
-    bobDb.collection("users").doc(OTHER_UID).set({
+    createUserWithTrial(bobDb, OTHER_UID, {
       userId: OTHER_UID,
       displayName: "Bob",
       role: "PARENT",
@@ -1042,7 +1065,7 @@ test("Google clients can read only own subscription/orders and cannot tamper wit
     billDb.collection("billingSubscriptions").doc(PARENT_UID).set({
       userId: PARENT_UID,
       planId: PLAN_ID,
-      amountMzn: 100,
+      amountMzn: 200,
       currency: "MZN",
       durationDays: 30,
       status: "ACTIVE",
@@ -1058,7 +1081,7 @@ test("Google clients can read only own subscription/orders and cannot tamper wit
       orderId: "ord_alice",
       userId: PARENT_UID,
       planId: PLAN_ID,
-      amountMzn: 100,
+      amountMzn: 200,
       currency: "MZN",
       durationDays: 30,
       status: "PAID",
@@ -1076,7 +1099,7 @@ test("Google clients can read only own subscription/orders and cannot tamper wit
       orderId: "ord_bob",
       userId: OTHER_UID,
       planId: PLAN_ID,
-      amountMzn: 100,
+      amountMzn: 200,
       currency: "MZN",
       durationDays: 30,
       status: "PENDING",
@@ -1114,7 +1137,7 @@ test("Google clients can read only own subscription/orders and cannot tamper wit
       orderId: "ord_forged",
       userId: PARENT_UID,
       planId: PLAN_ID,
-      amountMzn: 100,
+      amountMzn: 200,
       currency: "MZN",
       durationDays: 30,
       status: "PAID",
@@ -1151,7 +1174,7 @@ test("Billing schema, pricing (100 MZN / 30d), immutability, terminal states, an
   const endMs = startMs + PERIOD_30D_MS;
 
   await assertSucceeds(
-    aliceDb.collection("users").doc(PARENT_UID).set({
+    createUserWithTrial(aliceDb, PARENT_UID, {
       userId: PARENT_UID,
       displayName: "Alice",
       role: "PARENT",
@@ -1186,7 +1209,7 @@ test("Billing schema, pricing (100 MZN / 30d), immutability, terminal states, an
       orderId: "bad_cur",
       userId: PARENT_UID,
       planId: PLAN_ID,
-      amountMzn: 100,
+      amountMzn: 200,
       currency: "USD",
       durationDays: 30,
       status: "PENDING",
@@ -1202,7 +1225,7 @@ test("Billing schema, pricing (100 MZN / 30d), immutability, terminal states, an
     billDb.collection("billingSubscriptions").doc("bad_dur").set({
       userId: "bad_dur",
       planId: PLAN_ID,
-      amountMzn: 100,
+      amountMzn: 200,
       currency: "MZN",
       durationDays: 60,
       status: "ACTIVE",
@@ -1219,7 +1242,7 @@ test("Billing schema, pricing (100 MZN / 30d), immutability, terminal states, an
     billDb.collection("billingSubscriptions").doc("bad_win").set({
       userId: "bad_win",
       planId: PLAN_ID,
-      amountMzn: 100,
+      amountMzn: 200,
       currency: "MZN",
       durationDays: 30,
       status: "ACTIVE",
@@ -1237,7 +1260,7 @@ test("Billing schema, pricing (100 MZN / 30d), immutability, terminal states, an
       orderId: "bad_ts",
       userId: PARENT_UID,
       planId: PLAN_ID,
-      amountMzn: 100,
+      amountMzn: 200,
       currency: "MZN",
       durationDays: 30,
       status: "PENDING",
@@ -1252,7 +1275,7 @@ test("Billing schema, pricing (100 MZN / 30d), immutability, terminal states, an
       orderId: "bad_ghost",
       userId: PARENT_UID,
       planId: PLAN_ID,
-      amountMzn: 100,
+      amountMzn: 200,
       currency: "MZN",
       durationDays: 30,
       status: "PENDING",
@@ -1270,7 +1293,7 @@ test("Billing schema, pricing (100 MZN / 30d), immutability, terminal states, an
       orderId: "ord_paid",
       userId: PARENT_UID,
       planId: PLAN_ID,
-      amountMzn: 100,
+      amountMzn: 200,
       currency: "MZN",
       durationDays: 30,
       status: "PAID",
@@ -1293,7 +1316,7 @@ test("Billing schema, pricing (100 MZN / 30d), immutability, terminal states, an
   );
   await assertFails(
     billDb.collection("billingOrders").doc("ord_paid").update({
-      amountMzn: 200,
+      amountMzn: 300,
       updatedAt: new Date(Date.now() - 300),
     })
   );
@@ -1319,7 +1342,7 @@ test("Billing schema, pricing (100 MZN / 30d), immutability, terminal states, an
       orderId: "ord_failed",
       userId: PARENT_UID,
       planId: PLAN_ID,
-      amountMzn: 100,
+      amountMzn: 200,
       currency: "MZN",
       durationDays: 30,
       status: "FAILED",
@@ -1347,7 +1370,7 @@ test("Free trial, paid subscription validity, and manual admin activation remain
   const trialStart = Date.now() - 2000;
 
   await assertSucceeds(
-    aliceDb.collection("users").doc(PARENT_UID).set({
+    createUserWithTrial(aliceDb, PARENT_UID, {
       userId: PARENT_UID,
       displayName: "Ana Silva",
       email: "ana@example.com",
@@ -1399,7 +1422,7 @@ test("Free trial, paid subscription validity, and manual admin activation remain
     billDb.collection("billingSubscriptions").doc(PARENT_UID).set({
       userId: PARENT_UID,
       planId: PLAN_ID,
-      amountMzn: 100,
+      amountMzn: 200,
       currency: "MZN",
       durationDays: 30,
       status: "ACTIVE",
@@ -1482,7 +1505,7 @@ test("Two guardians in the same family: 100 MZN subscription is strictly individ
 
   // Both guardians create their own accounts
   await assertSucceeds(
-    anaDb.collection("users").doc(OWNER_UID).set({
+    createUserWithTrial(anaDb, OWNER_UID, {
       userId: OWNER_UID,
       displayName: "Ana",
       email: "ana@example.com",
@@ -1496,7 +1519,7 @@ test("Two guardians in the same family: 100 MZN subscription is strictly individ
     })
   );
   await assertSucceeds(
-    carlosDb.collection("users").doc(CO_UID).set({
+    createUserWithTrial(carlosDb, CO_UID, {
       userId: CO_UID,
       displayName: "Carlos",
       email: "carlos@example.com",
@@ -1583,7 +1606,7 @@ test("Two guardians in the same family: 100 MZN subscription is strictly individ
     billDb.collection("billingSubscriptions").doc(OWNER_UID).set({
       userId: OWNER_UID,
       planId: PLAN_ID,
-      amountMzn: 100,
+      amountMzn: 200,
       currency: "MZN",
       durationDays: 30,
       status: "ACTIVE",
@@ -1631,7 +1654,7 @@ test("Two guardians in the same family: 100 MZN subscription is strictly individ
     billDb.collection("billingSubscriptions").doc(CO_UID).set({
       userId: CO_UID,
       planId: PLAN_ID,
-      amountMzn: 100,
+      amountMzn: 200,
       currency: "MZN",
       durationDays: 30,
       status: "ACTIVE",
@@ -1671,7 +1694,7 @@ test("Only eligible non-suspended PARENT guardians can initiate billing orders s
   const endMs = startMs + PERIOD_30D_MS;
 
   await assertSucceeds(
-    parentDb.collection("users").doc("elig_parent").set({
+    createUserWithTrial(parentDb, "elig_parent", {
       userId: "elig_parent",
       displayName: "Encarregado Elegível",
       role: "PARENT",
@@ -1683,7 +1706,7 @@ test("Only eligible non-suspended PARENT guardians can initiate billing orders s
     })
   );
   await assertSucceeds(
-    suspendedParentDb.collection("users").doc("elig_suspended_parent").set({
+    createUserWithTrial(suspendedParentDb, "elig_suspended_parent", {
       userId: "elig_suspended_parent",
       displayName: "Encarregado Suspenso",
       role: "PARENT",
@@ -1701,7 +1724,7 @@ test("Only eligible non-suspended PARENT guardians can initiate billing orders s
     })
   );
   await assertSucceeds(
-    childUserDb.collection("users").doc("elig_child").set({
+    createUserWithTrial(childUserDb, "elig_child", {
       userId: "elig_child",
       displayName: "Filho",
       role: "CHILD",
@@ -1719,7 +1742,7 @@ test("Only eligible non-suspended PARENT guardians can initiate billing orders s
       orderId: "ord_elig_ok",
       userId: "elig_parent",
       planId: PLAN_ID,
-      amountMzn: 100,
+      amountMzn: 200,
       currency: "MZN",
       durationDays: 30,
       status: "PENDING",
@@ -1739,7 +1762,7 @@ test("Only eligible non-suspended PARENT guardians can initiate billing orders s
       orderId: "ord_child_pending",
       userId: "elig_child",
       planId: PLAN_ID,
-      amountMzn: 100,
+      amountMzn: 200,
       currency: "MZN",
       durationDays: 30,
       status: "PENDING",
@@ -1754,7 +1777,7 @@ test("Only eligible non-suspended PARENT guardians can initiate billing orders s
       orderId: "ord_child_paid",
       userId: "elig_child",
       planId: PLAN_ID,
-      amountMzn: 100,
+      amountMzn: 200,
       currency: "MZN",
       durationDays: 30,
       status: "PAID",
@@ -1774,7 +1797,7 @@ test("Only eligible non-suspended PARENT guardians can initiate billing orders s
       orderId: "ord_susp_pending",
       userId: "elig_suspended_parent",
       planId: PLAN_ID,
-      amountMzn: 100,
+      amountMzn: 200,
       currency: "MZN",
       durationDays: 30,
       status: "PENDING",
@@ -1791,7 +1814,7 @@ test("Only eligible non-suspended PARENT guardians can initiate billing orders s
       orderId: "ord_ghost_user",
       userId: "nonexistent_uid",
       planId: PLAN_ID,
-      amountMzn: 100,
+      amountMzn: 200,
       currency: "MZN",
       durationDays: 30,
       status: "PENDING",
@@ -1810,7 +1833,7 @@ test("Only eligible non-suspended PARENT guardians can initiate billing orders s
       orderId: "ord_child_forge",
       userId: "elig_child",
       planId: PLAN_ID,
-      amountMzn: 100,
+      amountMzn: 200,
       currency: "MZN",
       durationDays: 30,
       status: "PENDING",
@@ -1847,7 +1870,7 @@ test("Trial account cannot delete child profile, unlink device, or swap linkedDe
   const startMs = Date.now() - 2000;
 
   await assertSucceeds(
-    trialDb.collection("users").doc(trialUid).set({
+    createUserWithTrial(trialDb, trialUid, {
       userId: trialUid,
       displayName: "Pai Teste",
       email: "teste@example.com",
@@ -1924,7 +1947,7 @@ test("Trial account cannot delete child profile, unlink device, or swap linkedDe
     billDb.collection("billingSubscriptions").doc(trialUid).set({
       userId: trialUid,
       planId: PLAN_ID,
-      amountMzn: 100,
+      amountMzn: 200,
       currency: "MZN",
       durationDays: 30,
       status: "ACTIVE",
@@ -1944,4 +1967,513 @@ test("Trial account cannot delete child profile, unlink device, or swap linkedDe
   );
 });
 
+test("Child profile allows dailyLimitMinutes 0 (disabled) and rejects values between 1..14 or negative", async () => {
+  const limitParentUid = "limit_test_parent";
+  const aliceDb = googleDb(limitParentUid);
+  const baseMs = Date.now() - 5000;
+  const baseDate = new Date(baseMs);
 
+  await assertSucceeds(
+    createUserWithTrial(aliceDb, limitParentUid, {
+      userId: limitParentUid,
+      displayName: "Alice Parent",
+      email: "alice@example.com",
+      role: "PARENT",
+      accountStatus: "TRIAL",
+      trialStartedAtMs: baseMs,
+      trialEndsAtMs: baseMs + 432000000,
+      activatedByAdmin: false,
+      createdAt: baseDate,
+      updatedAt: baseDate,
+    })
+  );
+
+  const childRef = aliceDb.collection("users").doc(limitParentUid).collection("children").doc("child_nolimit");
+
+  await assertSucceeds(
+    childRef.set({
+      userId: limitParentUid,
+      name: "Sofia",
+      deviceModel: "Pixel 8",
+      online: true,
+      batteryPercent: 80,
+      dailyLimitMinutes: 0,
+      createdAt: baseDate,
+      updatedAt: baseDate,
+    })
+  );
+
+  await assertSucceeds(
+    childRef.update({
+      dailyLimitMinutes: 1200,
+      updatedAt: new Date(baseMs + 500),
+    })
+  );
+
+  await assertSucceeds(
+    childRef.update({
+      dailyLimitMinutes: 0,
+      updatedAt: new Date(baseMs + 1000),
+    })
+  );
+
+  await assertFails(
+    childRef.update({
+      dailyLimitMinutes: 10,
+      updatedAt: new Date(baseMs + 1500),
+    })
+  );
+
+  await assertFails(
+    childRef.update({
+      dailyLimitMinutes: -1,
+      updatedAt: new Date(baseMs + 2000),
+    })
+  );
+});
+
+test("Linked child can sync own screen time, battery, GPS, and appUsage minutes without altering parental limits", async () => {
+  const pUid = "sync_parent_uid";
+  const cUid = "sync_child_uid";
+  const otherChildUid = "other_child_uid";
+  const parentDb = googleDb(pUid);
+  const childDb = googleDb(cUid);
+  const baseMs = Date.now() - 10000;
+  const baseDate = new Date(baseMs);
+
+  await assertSucceeds(
+    createUserWithTrial(parentDb, pUid, {
+      userId: pUid,
+      displayName: "Pai Sync",
+      email: "paisync@example.com",
+      role: "PARENT",
+      accountStatus: "TRIAL",
+      trialStartedAtMs: baseMs,
+      trialEndsAtMs: baseMs + 432000000,
+      activatedByAdmin: false,
+      createdAt: baseDate,
+      updatedAt: baseDate,
+    })
+  );
+
+  await assertSucceeds(
+    parentDb.collection("users").doc(pUid).collection("children").doc("c_own").set({
+      userId: pUid,
+      name: "Filho Sync",
+      deviceModel: "Galaxy A15",
+      online: true,
+      batteryPercent: 80,
+      dailyScreenTimeMinutes: 10,
+      dailyLimitMinutes: 180,
+      linkedDeviceUid: cUid,
+      createdAt: baseDate,
+      updatedAt: baseDate,
+    })
+  );
+
+  await assertSucceeds(
+    parentDb.collection("users").doc(pUid).collection("children").doc("c_other").set({
+      userId: pUid,
+      name: "Outro Filho",
+      deviceModel: "Redmi 12",
+      online: true,
+      batteryPercent: 60,
+      dailyLimitMinutes: 120,
+      linkedDeviceUid: otherChildUid,
+      createdAt: baseDate,
+      updatedAt: baseDate,
+    })
+  );
+
+  await assertSucceeds(
+    parentDb.collection("users").doc(pUid).collection("linkedDevices").doc(cUid).set({
+      ownerId: pUid,
+      deviceUid: cUid,
+      childId: "c_own",
+      childName: "Filho Sync",
+      createdAt: baseDate,
+    })
+  );
+
+  // Child CAN update own telemetry fields
+  await assertSucceeds(
+    childDb.collection("users").doc(pUid).collection("children").doc("c_own").update({
+      online: true,
+      batteryPercent: 72,
+      charging: false,
+      dailyScreenTimeMinutes: 45,
+      lastLatitude: -25.9692,
+      lastLongitude: 32.5732,
+      lastLocationLabel: "Maputo",
+      lastLocationTimeMs: baseMs + 1000,
+      lastSyncMs: baseMs + 1000,
+      updatedAt: new Date(baseMs + 1000),
+    })
+  );
+
+  // Child CANNOT alter dailyLimitMinutes or unlink itself or update another child
+  await assertFails(
+    childDb.collection("users").doc(pUid).collection("children").doc("c_own").update({
+      dailyLimitMinutes: 0,
+      updatedAt: new Date(baseMs + 1200),
+    })
+  );
+  await assertFails(
+    childDb.collection("users").doc(pUid).collection("children").doc("c_own").update({
+      linkedDeviceUid: null,
+      updatedAt: new Date(baseMs + 1200),
+    })
+  );
+  await assertFails(
+    childDb.collection("users").doc(pUid).collection("children").doc("c_other").update({
+      dailyScreenTimeMinutes: 1,
+      updatedAt: new Date(baseMs + 1200),
+    })
+  );
+
+  // Child CAN create/update appUsage minutes for own childId (dailyLimitMinutes must be 0 on create)
+  const ownAppRef = childDb.collection("users").doc(pUid).collection("appUsage").doc("usage_c_own_yt");
+  await assertSucceeds(
+    ownAppRef.set({
+      userId: pUid,
+      childId: "c_own",
+      appName: "YouTube",
+      packageName: "com.google.android.youtube",
+      category: "VIDEO",
+      minutesToday: 25,
+      weeklyMinutes: 25,
+      dailyLimitMinutes: 0,
+      blockedDuringStudy: false,
+      blockedDuringRest: false,
+      newlyInstalled: false,
+      createdAt: baseDate,
+      updatedAt: baseDate,
+    })
+  );
+  await assertSucceeds(
+    ownAppRef.update({
+      minutesToday: 30,
+      weeklyMinutes: 30,
+      updatedAt: new Date(baseMs + 1500),
+    })
+  );
+
+  // Child CANNOT tamper with dailyLimitMinutes or blockedDuringStudy, nor write for another child
+  await assertFails(
+    ownAppRef.update({
+      dailyLimitMinutes: 999,
+      updatedAt: new Date(baseMs + 1600),
+    })
+  );
+  await assertFails(
+    ownAppRef.update({
+      blockedDuringStudy: true,
+      updatedAt: new Date(baseMs + 1600),
+    })
+  );
+  await assertFails(
+    childDb.collection("users").doc(pUid).collection("appUsage").doc("usage_c_other_yt").set({
+      userId: pUid,
+      childId: "c_other",
+      appName: "YouTube",
+      category: "VIDEO",
+      minutesToday: 10,
+      dailyLimitMinutes: 0,
+      createdAt: baseDate,
+      updatedAt: baseDate,
+    })
+  );
+});
+
+test("Strictly accepts only individual_200mzn_30d (200 MZN / 30d) and rejects 100 MZN", async () => {
+  const billDb = billingDb();
+  const aliceDb = googleDb(PARENT_UID);
+  const nowMs = Date.now();
+  const baseDate = new Date(nowMs - 5000);
+  const startMs = nowMs - 2000;
+  const endMs = startMs + PERIOD_30D_MS;
+
+  await assertSucceeds(
+    createUserWithTrial(aliceDb, PARENT_UID, {
+      userId: PARENT_UID,
+      displayName: "Alice",
+      role: "PARENT",
+      accountStatus: "TRIAL",
+      trialStartedAtMs: nowMs - 1000,
+      trialEndsAtMs: nowMs - 1000 + 432000000,
+      createdAt: baseDate,
+      updatedAt: baseDate,
+    })
+  );
+
+  // Reject 100 MZN plan on order create
+  await assertFails(
+    billDb.collection("billingOrders").doc("ord_100_rejected").set({
+      orderId: "ord_100_rejected",
+      userId: PARENT_UID,
+      planId: LEGACY_PLAN_ID,
+      amountMzn: 100,
+      currency: "MZN",
+      durationDays: 30,
+      status: "PENDING",
+      provider: "MPESA",
+      createdByUid: BILLING_UID,
+      createdAt: baseDate,
+      updatedAt: baseDate,
+    })
+  );
+
+  // Reject mismatched planId / amountMzn
+  await assertFails(
+    billDb.collection("billingOrders").doc("ord_mismatch").set({
+      orderId: "ord_mismatch",
+      userId: PARENT_UID,
+      planId: PLAN_ID,
+      amountMzn: 100,
+      currency: "MZN",
+      durationDays: 30,
+      status: "PENDING",
+      provider: "MPESA",
+      createdByUid: BILLING_UID,
+      createdAt: baseDate,
+      updatedAt: baseDate,
+    })
+  );
+
+  // Reject 100 MZN plan on subscription create
+  await assertFails(
+    billDb.collection("billingSubscriptions").doc(PARENT_UID).set({
+      userId: PARENT_UID,
+      planId: LEGACY_PLAN_ID,
+      amountMzn: 100,
+      currency: "MZN",
+      durationDays: 30,
+      status: "ACTIVE",
+      currentPeriodStartMs: startMs,
+      paidUntilMs: endMs,
+      updatedByUid: BILLING_UID,
+      createdAt: baseDate,
+      updatedAt: baseDate,
+    })
+  );
+
+  // Accept 200 MZN plan on order and subscription create, and reject downgrade back to 100 MZN
+  await assertSucceeds(
+    billDb.collection("billingOrders").doc("ord_200_ok").set({
+      orderId: "ord_200_ok",
+      userId: PARENT_UID,
+      planId: PLAN_ID,
+      amountMzn: 200,
+      currency: "MZN",
+      durationDays: 30,
+      status: "PAID",
+      provider: "MPESA",
+      paidAtMs: startMs,
+      periodStartMs: startMs,
+      periodEndMs: endMs,
+      createdByUid: BILLING_UID,
+      createdAt: baseDate,
+      updatedAt: baseDate,
+    })
+  );
+  await assertSucceeds(
+    billDb.collection("billingSubscriptions").doc(PARENT_UID).set({
+      userId: PARENT_UID,
+      planId: PLAN_ID,
+      amountMzn: 200,
+      currency: "MZN",
+      durationDays: 30,
+      status: "ACTIVE",
+      currentPeriodStartMs: startMs,
+      paidUntilMs: endMs,
+      lastOrderId: "ord_200_ok",
+      paymentMethod: "MPESA",
+      updatedByUid: BILLING_UID,
+      createdAt: baseDate,
+      updatedAt: baseDate,
+    })
+  );
+  await assertFails(
+    billDb.collection("billingSubscriptions").doc(PARENT_UID).update({
+      planId: LEGACY_PLAN_ID,
+      amountMzn: 100,
+      updatedAt: new Date(nowMs - 500),
+    })
+  );
+});
+
+test("Device trial anti-abuse lock blocks sign-out, clear-data, and new-email trial resets", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = googleDb(PARENT_UID);
+  const bobDb = googleDb(OTHER_UID);
+  const adminDb = googleDb(ADMIN_UID, { email: "masquil0000@gmail.com", email_verified: true });
+  const sharedHash = deviceHashFor("phone_moz_001");
+  const nowMs = Date.now();
+  const nowDate = new Date(nowMs - 1000);
+  const trialStart = nowMs - 1000;
+  const trialEnd = trialStart + 432000000;
+
+  // Unauthenticated cannot read or write deviceTrials
+  await assertFails(unauthDb.collection("deviceTrials").doc(sharedHash).get());
+  await assertFails(
+    unauthDb.collection("deviceTrials").doc(sharedHash).set({
+      deviceHash: sharedHash,
+      firstUserId: PARENT_UID,
+      trialStartedAtMs: trialStart,
+      trialEndsAtMs: trialEnd,
+      createdAt: nowDate,
+    })
+  );
+
+  // Regular user cannot create users/{uid} without claiming deviceTrials or without trialDeviceHash
+  await assertFails(
+    aliceDb.collection("users").doc(PARENT_UID).set({
+      userId: PARENT_UID,
+      displayName: "No Hash",
+      role: "PARENT",
+      accountStatus: "TRIAL",
+      trialStartedAtMs: trialStart,
+      trialEndsAtMs: trialEnd,
+      createdAt: nowDate,
+      updatedAt: nowDate,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(PARENT_UID).set({
+      userId: PARENT_UID,
+      displayName: "Unclaimed Device",
+      role: "PARENT",
+      accountStatus: "TRIAL",
+      trialStartedAtMs: trialStart,
+      trialEndsAtMs: trialEnd,
+      trialDeviceHash: sharedHash,
+      createdAt: nowDate,
+      updatedAt: nowDate,
+    })
+  );
+
+  // First account claims the device trial atomically
+  await assertSucceeds(
+    createUserWithTrial(aliceDb, PARENT_UID, {
+      userId: PARENT_UID,
+      displayName: "Alice",
+      role: "PARENT",
+      accountStatus: "TRIAL",
+      trialStartedAtMs: trialStart,
+      trialEndsAtMs: trialEnd,
+      activatedByAdmin: false,
+      createdAt: nowDate,
+      updatedAt: nowDate,
+    }, "phone_moz_001")
+  );
+
+  // Anti-enumeration: regular users cannot list deviceTrials, cannot update, cannot delete
+  await assertFails(bobDb.collection("deviceTrials").get());
+  await assertFails(
+    aliceDb.collection("deviceTrials").doc(sharedHash).update({
+      trialEndsAtMs: trialEnd + 432000000,
+    })
+  );
+  await assertFails(aliceDb.collection("deviceTrials").doc(sharedHash).delete());
+
+  // Second account (new email after sign-out / clear data) on the SAME device CANNOT start a fresh 5-day trial
+  await assertFails(
+    createUserWithTrial(bobDb, OTHER_UID, {
+      userId: OTHER_UID,
+      displayName: "Bob New Email",
+      role: "PARENT",
+      accountStatus: "TRIAL",
+      trialStartedAtMs: trialStart,
+      trialEndsAtMs: trialEnd,
+      activatedByAdmin: false,
+      createdAt: nowDate,
+      updatedAt: nowDate,
+    }, "phone_moz_001")
+  );
+  await assertFails(
+    bobDb.collection("users").doc(OTHER_UID).set({
+      userId: OTHER_UID,
+      displayName: "Bob Fresh Reset",
+      role: "PARENT",
+      accountStatus: "TRIAL",
+      trialStartedAtMs: nowMs,
+      trialEndsAtMs: nowMs + 432000000,
+      trialDeviceHash: sharedHash,
+      activatedByAdmin: false,
+      createdAt: nowDate,
+      updatedAt: nowDate,
+    })
+  );
+
+  // Simulate expired device trial (started 10 days ago, ended 5 days ago)
+  const expiredHash = deviceHashFor("phone_moz_expired");
+  const expiredStart = nowMs - 10 * 86400000;
+  const expiredEnd = expiredStart + 432000000;
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("deviceTrials").doc(expiredHash).set({
+      deviceHash: expiredHash,
+      firstUserId: PARENT_UID,
+      trialStartedAtMs: expiredStart,
+      trialEndsAtMs: expiredEnd,
+      createdAt: nowDate,
+    });
+  });
+
+  // New email on expired device MUST inherit the expired window and cannot read notifications
+  await assertSucceeds(
+    bobDb.collection("users").doc(OTHER_UID).set({
+      userId: OTHER_UID,
+      displayName: "Bob On Expired Phone",
+      role: "PARENT",
+      accountStatus: "TRIAL",
+      trialStartedAtMs: expiredStart,
+      trialEndsAtMs: expiredEnd,
+      trialDeviceHash: expiredHash,
+      activatedByAdmin: false,
+      createdAt: nowDate,
+      updatedAt: nowDate,
+    })
+  );
+  await assertFails(
+    bobDb.collection("users").doc(OTHER_UID).collection("sharedNotifications").get()
+  );
+
+  // Existing user with legacy profile (without deviceTrials entry) can backfill exact existing window
+  const legacyHash = deviceHashFor("phone_moz_legacy");
+  const legacyUid = "legacy_user_1";
+  const legacyDb = googleDb(legacyUid);
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("users").doc(legacyUid).set({
+      userId: legacyUid,
+      displayName: "Legacy",
+      role: "PARENT",
+      accountStatus: "TRIAL",
+      trialStartedAtMs: expiredStart,
+      trialEndsAtMs: expiredEnd,
+      createdAt: nowDate,
+      updatedAt: nowDate,
+    });
+  });
+  await assertFails(
+    legacyDb.collection("deviceTrials").doc(legacyHash).set({
+      deviceHash: legacyHash,
+      firstUserId: legacyUid,
+      trialStartedAtMs: expiredStart,
+      trialEndsAtMs: nowMs + 432000000,
+      createdAt: nowDate,
+    })
+  );
+  await assertSucceeds(
+    legacyDb.collection("deviceTrials").doc(legacyHash).set({
+      deviceHash: legacyHash,
+      firstUserId: legacyUid,
+      trialStartedAtMs: expiredStart,
+      trialEndsAtMs: expiredEnd,
+      createdAt: nowDate,
+    })
+  );
+
+  // Admin can list and delete deviceTrials for support
+  await assertSucceeds(adminDb.collection("deviceTrials").get());
+  await assertSucceeds(adminDb.collection("deviceTrials").doc(sharedHash).delete());
+});

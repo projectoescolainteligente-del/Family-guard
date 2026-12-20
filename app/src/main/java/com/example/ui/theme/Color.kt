@@ -2,44 +2,70 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Brand Core Palette — Family Guard Premium Identity
-val DeepNavy = Color(0xFF0F172A)       // Azul profundo
-val MidnightNavy = Color(0xFF162033)   // Superfície escura
-val SlateNavy = Color(0xFF1E293B)      // Container escuro
-val ElevatedNavy = Color(0xFF273449)   // Superfície elevada escura
+// Official Family Guard Brand Identity Palette
+val BrandTeal = Color(0xFF086E6F)          // Verde-petróleo (Primary)
+val BrandTealBright = Color(0xFF0C8A8B)    // Teal mais claro para modo escuro / realces
+val BrandTealPressed = Color(0xFF065657)   // Teal profundo para estados pressionados
+val BrandTealDarkContainer = Color(0xFF0E3A3B) // Container teal no modo escuro
+val SoftMint = Color(0xFFE7F3EF)           // Verde suave (fundos de estado e destaque)
+val SoftMintBorder = Color(0xFFC8E3DA)     // Borda suave verde-água
 
-val ElectricBlue = Color(0xFF2563EB)   // Azul principal
-val ElectricBlueBright = Color(0xFF3B82F6)
-val SkyGlow = Color(0xFF60A5FA)
-val ElectricBlueContainerLight = Color(0xFFDBEAFE)
-val ElectricBlueContainerDark = Color(0xFF172D5A)
+val DeepInk = Color(0xFF172B3A)            // Azul-escuro (Títulos, texto principal, superfícies escuras)
+val DeepInkSurface = Color(0xFF10202C)     // Fundo principal escuro
+val DeepInkCard = Color(0xFF172B3A)        // Cartão escuro
+val DeepInkElevated = Color(0xFF20384A)    // Superfície elevada escura
+val DarkBorder = Color(0xFF294356)         // Divisória modo escuro
 
-val PureWhite = Color(0xFFFFFFFF)
-val SoftIce = Color(0xFFF8FAFC)        // Fundo claro
-val IceSurface = Color(0xFFF1F5F9)
-val MistBorder = Color(0xFFE2E8F0)
-val NavyBorder = Color(0xFF334155)
+val PureWhite = Color(0xFFFFFFFF)          // Branco (Superfície principal clara)
+val SoftBackground = Color(0xFFF6F8FA)     // Fundo secundário claro
+val SubtleSurface = Color(0xFFEEF2F5)      // Fundo subtil de controlos/pistas
+val HairlineBorder = Color(0xFFDFE5EA)     // Divisórias limpas 1dp
 
-val TextNavy = Color(0xFF0F172A)
-val TextSlate = Color(0xFF475569)
-val TextMist = Color(0xFF94A3B8)
-val TextIce = Color(0xFFF1F5F9)
+val TextInk = Color(0xFF172B3A)            // Texto principal claro
+val TextSlate = Color(0xFF516371)          // Texto secundário
+val TextMist = Color(0xFF8C9AA6)           // Texto auxiliar / ícones inactivos
+val TextOnDark = Color(0xFFF1F5F7)         // Texto principal escuro
+val TextMutedDark = Color(0xFF9EB0BC)      // Texto secundário escuro
 
 // Semantic Status Colors
-val SafeEmerald = Color(0xFF16A34A)    // Verde de confirmação
-val SafeEmeraldLight = Color(0xFFDCFCE7)
-val SafeEmeraldDark = Color(0xFF14532D)
+val SafeGreen = Color(0xFF1E8E4B)          // Online / Protegido / Bateria boa
+val SafeGreenSoft = Color(0xFFE7F3EF)
+val SafeGreenDark = Color(0xFF103A24)
 
-val AlertRed = Color(0xFFDC2626)       // Vermelho de emergência
-val AlertRedDeep = Color(0xFFB91C1C)
-val AlertRedLight = Color(0xFFFEE2E2)
-val AlertRedDark = Color(0xFF7F1D1D)
+val SosRed = Color(0xFFC63842)             // Vermelho SOS oficial
+val SosRedDeep = Color(0xFFA02730)
+val SosRedSoft = Color(0xFFFBECED)
+val SosRedDark = Color(0xFF541C21)
 
-val WarningAmber = Color(0xFFD97706)
-val WarningAmberLight = Color(0xFFFEF3C7)
-val WarningAmberDark = Color(0xFF78350F)
+val WarningAmber = Color(0xFFC87D12)       // Atenção / Pendente / Bateria média
+val WarningAmberLight = Color(0xFFFDF3E1)
+val WarningAmberDark = Color(0xFF4F340B)
 
 // Mozambique Mobile Money Brand Accents
-val MpesaAccent = Color(0xFFE11D48)
-val EmolaAccent = Color(0xFFEA580C)
-val MkeshAccent = Color(0xFF0D9488)
+val MpesaAccent = Color(0xFFC63842)
+val EmolaAccent = Color(0xFFD95D14)
+val MkeshAccent = Color(0xFF086E6F)
+
+// Backward-compatible semantic aliases so every existing screen adopts the official palette immediately
+val DeepNavy = DeepInk
+val MidnightNavy = DeepInkSurface
+val SlateNavy = DeepInkCard
+val ElevatedNavy = DeepInkElevated
+val ElectricBlue = BrandTeal
+val ElectricBlueBright = BrandTealBright
+val SkyGlow = SoftMint
+val ElectricBlueContainerLight = SoftMint
+val ElectricBlueContainerDark = BrandTealDarkContainer
+val SoftIce = SoftBackground
+val IceSurface = SubtleSurface
+val MistBorder = HairlineBorder
+val NavyBorder = DarkBorder
+val TextNavy = TextInk
+val TextIce = TextOnDark
+val SafeEmerald = SafeGreen
+val SafeEmeraldLight = SafeGreenSoft
+val SafeEmeraldDark = SafeGreenDark
+val AlertRed = SosRed
+val AlertRedDeep = SosRedDeep
+val AlertRedLight = SosRedSoft
+val AlertRedDark = SosRedDark

@@ -1,7 +1,9 @@
 package com.example
 
 import com.example.data.model.ChildProfile
+import com.example.data.model.UserRole
 import com.example.ui.findUnpairedChild
+import com.example.ui.isNotificationsAllowedForRole
 import com.example.ui.isTrialAddBlocked
 import com.example.ui.screens.extractPairingCode
 import org.junit.Assert.assertEquals
@@ -59,5 +61,11 @@ class PairingCodeExtractTest {
         assertFalse(isTrialAddBlocked(isTrialRestricted = true, children = emptyList()))
         assertTrue(isTrialAddBlocked(isTrialRestricted = true, children = listOf(child)))
         assertFalse(isTrialAddBlocked(isTrialRestricted = false, children = listOf(child)))
+    }
+
+    @Test
+    fun notificationsAllowedOnlyInParentMode() {
+        assertTrue(isNotificationsAllowedForRole(UserRole.PARENT))
+        assertFalse(isNotificationsAllowedForRole(UserRole.CHILD))
     }
 }

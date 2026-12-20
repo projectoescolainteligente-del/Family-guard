@@ -10,70 +10,75 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.unit.dp
 
 private val DarkColorScheme = darkColorScheme(
-    primary = ElectricBlueBright,
+    primary = BrandTealBright,
     onPrimary = PureWhite,
-    primaryContainer = ElectricBlueContainerDark,
-    onPrimaryContainer = SkyGlow,
-    secondary = SafeEmerald,
+    primaryContainer = BrandTealDarkContainer,
+    onPrimaryContainer = SoftMint,
+    secondary = SafeGreen,
     onSecondary = PureWhite,
-    secondaryContainer = SafeEmeraldDark,
-    onSecondaryContainer = SafeEmeraldLight,
-    tertiary = SkyGlow,
-    onTertiary = DeepNavy,
-    error = AlertRed,
+    secondaryContainer = SafeGreenDark,
+    onSecondaryContainer = SoftMint,
+    tertiary = SoftMint,
+    onTertiary = DeepInk,
+    error = SosRed,
     onError = PureWhite,
-    errorContainer = AlertRedDark,
-    onErrorContainer = AlertRedLight,
-    background = DeepNavy,
-    onBackground = TextIce,
-    surface = MidnightNavy,
-    onSurface = TextIce,
-    surfaceVariant = SlateNavy,
-    onSurfaceVariant = TextMist,
-    surfaceContainerLowest = DeepNavy,
-    surfaceContainerLow = MidnightNavy,
-    surfaceContainer = SlateNavy,
-    surfaceContainerHigh = ElevatedNavy,
-    surfaceContainerHighest = ElevatedNavy,
-    outline = NavyBorder,
-    outlineVariant = SlateNavy
+    errorContainer = SosRedDark,
+    onErrorContainer = SosRedSoft,
+    background = DeepInkSurface,
+    onBackground = TextOnDark,
+    surface = DeepInkCard,
+    onSurface = TextOnDark,
+    surfaceVariant = DeepInkElevated,
+    onSurfaceVariant = TextMutedDark,
+    surfaceContainerLowest = ColorTokens.DarkLowest,
+    surfaceContainerLow = DeepInkSurface,
+    surfaceContainer = DeepInkCard,
+    surfaceContainerHigh = DeepInkElevated,
+    surfaceContainerHighest = DarkBorder,
+    outline = DarkBorder,
+    outlineVariant = DeepInkElevated
 )
 
 private val LightColorScheme = lightColorScheme(
-    primary = ElectricBlue,
+    primary = BrandTeal,
     onPrimary = PureWhite,
-    primaryContainer = ElectricBlueContainerLight,
-    onPrimaryContainer = DeepNavy,
-    secondary = SafeEmerald,
+    primaryContainer = SoftMint,
+    onPrimaryContainer = BrandTeal,
+    secondary = SafeGreen,
     onSecondary = PureWhite,
-    secondaryContainer = SafeEmeraldLight,
-    onSecondaryContainer = SafeEmeraldDark,
-    tertiary = DeepNavy,
+    secondaryContainer = SoftMint,
+    onSecondaryContainer = BrandTeal,
+    tertiary = DeepInk,
     onTertiary = PureWhite,
-    error = AlertRed,
+    error = SosRed,
     onError = PureWhite,
-    errorContainer = AlertRedLight,
-    onErrorContainer = AlertRedDark,
-    background = SoftIce,
-    onBackground = TextNavy,
+    errorContainer = SosRedSoft,
+    onErrorContainer = SosRedDeep,
+    background = SoftBackground,
+    onBackground = TextInk,
     surface = PureWhite,
-    onSurface = TextNavy,
-    surfaceVariant = IceSurface,
+    onSurface = TextInk,
+    surfaceVariant = SubtleSurface,
     onSurfaceVariant = TextSlate,
     surfaceContainerLowest = PureWhite,
-    surfaceContainerLow = SoftIce,
+    surfaceContainerLow = SoftBackground,
     surfaceContainer = PureWhite,
-    surfaceContainerHigh = IceSurface,
-    surfaceContainerHighest = MistBorder,
-    outline = MistBorder,
-    outlineVariant = IceSurface
+    surfaceContainerHigh = SubtleSurface,
+    surfaceContainerHighest = HairlineBorder,
+    outline = HairlineBorder,
+    outlineVariant = SubtleSurface
 )
 
+private object ColorTokens {
+    val DarkLowest = androidx.compose.ui.graphics.Color(0xFF0B161F)
+}
+
+// Restrained, native Android corner radii matching the commercial reference designs
 val FamilyGuardShapes = Shapes(
-    small = RoundedCornerShape(12.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(20.dp),
-    extraLarge = RoundedCornerShape(24.dp)
+    small = RoundedCornerShape(8.dp),
+    medium = RoundedCornerShape(12.dp),
+    large = RoundedCornerShape(16.dp),
+    extraLarge = RoundedCornerShape(20.dp)
 )
 
 @Composable

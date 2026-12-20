@@ -1,27 +1,35 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.CallMade
 import androidx.compose.material.icons.automirrored.rounded.CallMissed
 import androidx.compose.material.icons.automirrored.rounded.CallReceived
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material.icons.rounded.Phone
@@ -31,11 +39,11 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -45,6 +53,7 @@ import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -53,26 +62,37 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.CallLogRecord
 import com.example.data.model.CallLogType
 import com.example.data.model.ChildProfile
+import com.example.data.model.MessageDirection
 import com.example.data.model.NotificationCategory
 import com.example.data.model.SharedNotification
 import com.example.ui.components.EmptyStatePanel
+import com.example.ui.components.FamilyMemberAvatar
 import com.example.ui.components.StatusPill
-import com.example.ui.theme.AlertRed
-import com.example.ui.theme.ElectricBlue
-import com.example.ui.theme.SafeEmerald
+import com.example.ui.theme.BrandTeal
+import com.example.ui.theme.PureWhite
+import com.example.ui.theme.SafeGreen
+import com.example.ui.theme.SoftMint
+import com.example.ui.theme.SosRed
 import com.example.ui.theme.WarningAmber
 import com.example.util.CallLogHelper
+import com.example.util.ContactChatThread
+import com.example.util.ContactThreadEvent
+import com.example.util.ContactThreadGrouper
 import com.example.util.DeviceInfoHelper
 
-private val SUPPORTED_NOTIF_APPS = listOf(
-    "Todas", "WhatsApp", "WhatsApp Business", "Instagram", "Facebook",
+private val PRIORITY_NOTIF_APPS = listOf(
+    "WhatsApp", "WhatsApp Business", "Instagram", "Facebook",
     "Messenger", "TikTok", "Telegram", "Signal", "Viber", "Discord", "Snapchat", "SMS"
 )
 
@@ -85,30 +105,78 @@ fun NotificationsScreen(
     trialDaysLeft: Int? = null,
     paidDaysLeft: Int? = null,
     onOpenBilling: (() -> Unit)? = null,
-    onShareNotification: (String, String, NotificationCategory, String, Boolean) -> Unit,
+    onShareNotification: (String, String, NotificationCategory, String, Boolean, MessageDirection) -> Unit,
+    readThreadWatermarks: Map<String, Long> = emptyMap(),
+    onMarkThreadsRead: (Map<String, Long>) -> Unit = {},
+    deviceTrialReused: Boolean = false,
     focusedDeviceName: String? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    var selectedSection by remember { mutableIntStateOf(0) } // 0 = Notificações, 1 = Chamadas
+    var selectedSection by remember { mutableIntStateOf(0) } // 0 = Conversas/Notificações, 1 = Chamadas
     var searchQuery by remember { mutableStateOf("") }
     var selectedApp by remember { mutableStateOf("Todas") }
     var selectedCallFilter by remember { mutableStateOf("Todas") }
+    var selectedContactKey by remember { mutableStateOf<String?>(null) }
+    var openedCallThread by remember { mutableStateOf<ContactChatThread?>(null) }
     var showShareDialog by remember { mutableStateOf(false) }
     val listenerEnabled = remember(Unit) { DeviceInfoHelper.isNotificationListenerEnabled(context) }
 
-    val filteredNotifs = remember(notifications, activeChild, searchQuery, selectedApp) {
-        notifications.filter { n ->
-            (activeChild == null || n.childId == activeChild.id) &&
-                (selectedApp == "Todas" || n.appName.equals(selectedApp, ignoreCase = true)) &&
-                (searchQuery.isBlank() ||
-                    n.appName.contains(searchQuery, ignoreCase = true) ||
-                    n.contentPreview.contains(searchQuery, ignoreCase = true))
+    val childNotifs = remember(notifications, activeChild) {
+        notifications.filter { activeChild == null || nMatchesChild(it, activeChild) }
+    }
+    val childCalls = remember(callLogs, activeChild) {
+        callLogs.filter { activeChild == null || it.childId == activeChild.id }
+    }
+
+    val availableApps = remember(childNotifs) {
+        val priorityOrder = PRIORITY_NOTIF_APPS.withIndex().associate { it.value.lowercase() to it.index }
+        val sorted = childNotifs
+            .map { it.appName.trim() }
+            .filter { it.isNotBlank() }
+            .distinctBy { it.lowercase() }
+            .sortedWith(
+                compareBy<String> { priorityOrder[it.lowercase()] ?: Int.MAX_VALUE }
+                    .thenBy { it.lowercase() }
+            )
+        listOf("Todas") + sorted
+    }
+    val effectiveSelectedApp = if (availableApps.any { it.equals(selectedApp, ignoreCase = true) }) {
+        selectedApp
+    } else {
+        "Todas"
+    }
+
+    val filteredNotifs = remember(childNotifs, effectiveSelectedApp) {
+        childNotifs.filter { n ->
+            effectiveSelectedApp == "Todas" || n.appName.equals(effectiveSelectedApp, ignoreCase = true)
         }
     }
 
-    val childCalls = remember(callLogs, activeChild) {
-        callLogs.filter { activeChild == null || it.childId == activeChild.id }
+    // Group notifications & matching calls into per-contact chat threads
+    val allContactThreads = remember(filteredNotifs, childCalls) {
+        ContactThreadGrouper.groupThreads(filteredNotifs, childCalls)
+    }
+    val unreadCountByThread = remember(allContactThreads, readThreadWatermarks) {
+        allContactThreads.associate { thread ->
+            thread.contactKey to ContactThreadGrouper.unreadCountForThread(thread, readThreadWatermarks)
+        }
+    }
+    val unreadThreadsCount = remember(unreadCountByThread) {
+        unreadCountByThread.values.count { it > 0 }
+    }
+
+    val visibleThreads = remember(allContactThreads, searchQuery) {
+        if (searchQuery.isBlank()) allContactThreads
+        else allContactThreads.filter { t ->
+            t.displayName.contains(searchQuery, ignoreCase = true) ||
+                t.phoneNumber.orEmpty().contains(searchQuery, ignoreCase = true) ||
+                t.appNames.any { it.contains(searchQuery, ignoreCase = true) } ||
+                t.events.any { ev ->
+                    ev is ContactThreadEvent.MessageEvent &&
+                        ev.body.contains(searchQuery, ignoreCase = true)
+                }
+        }
     }
 
     val filteredCalls = remember(childCalls, searchQuery, selectedCallFilter) {
@@ -126,10 +194,45 @@ fun NotificationsScreen(
         }
     }
 
-    Column(modifier = modifier) {
+    // Resolve active chat thread when a contact is tapped
+    val activeThread = remember(selectedContactKey, openedCallThread, childNotifs, childCalls) {
+        openedCallThread ?: selectedContactKey?.let { key ->
+            ContactThreadGrouper.groupThreads(childNotifs, childCalls)
+                .firstOrNull { it.contactKey == key }
+        }
+    }
+
+    if (canViewNotifications && activeThread != null) {
+        LaunchedEffect(activeThread.contactKey, activeThread.events.size, activeThread.latestTimestampMs, readThreadWatermarks) {
+            val updates = ContactThreadGrouper.buildReadUpdatesForThread(activeThread, readThreadWatermarks)
+            if (updates.isNotEmpty()) {
+                onMarkThreadsRead(updates)
+            }
+        }
+        BackHandler {
+            selectedContactKey = null
+            openedCallThread = null
+        }
+        ContactChatThreadView(
+            thread = activeThread,
+            onBack = {
+                selectedContactKey = null
+                openedCallThread = null
+            },
+            modifier = modifier.fillMaxSize()
+        )
+        return
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.surface)
+    ) {
         TabRow(
             selectedTabIndex = selectedSection,
-            containerColor = MaterialTheme.colorScheme.background
+            containerColor = MaterialTheme.colorScheme.surface,
+            contentColor = BrandTeal
         ) {
             Tab(
                 selected = selectedSection == 0,
@@ -138,7 +241,12 @@ fun NotificationsScreen(
                     searchQuery = ""
                 },
                 icon = { Icon(Icons.Rounded.Notifications, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                text = { Text("Notificações") },
+                text = {
+                    Text(
+                        if (unreadThreadsCount > 0) "Conversas ($unreadThreadsCount)" else "Conversas",
+                        maxLines = 1
+                    )
+                },
                 modifier = Modifier.testTag("tab_notifications")
             )
             Tab(
@@ -148,7 +256,7 @@ fun NotificationsScreen(
                     searchQuery = ""
                 },
                 icon = { Icon(Icons.Rounded.Phone, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                text = { Text("Chamadas (${childCalls.size})") },
+                text = { Text("Chamadas (${childCalls.size})", maxLines = 1) },
                 modifier = Modifier.testTag("tab_calls")
             )
         }
@@ -156,239 +264,186 @@ fun NotificationsScreen(
         if (selectedSection == 0) {
             if (!canViewNotifications) {
                 LazyColumn(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     item {
                         Text(
-                            text = focusedDeviceName?.let { "Notificações de $it" } ?: "Notificações de Mensagens",
+                            text = focusedDeviceName?.let { "Notificações de $it" } ?: "Conversas e Notificações",
                             style = MaterialTheme.typography.headlineMedium,
                             fontWeight = FontWeight.Bold
                         )
                     }
                     item {
-                        NotificationsTrialExpiredBanner(onOpenBilling = onOpenBilling)
+                        NotificationsTrialExpiredBanner(
+                            onOpenBilling = onOpenBilling,
+                            deviceTrialReused = deviceTrialReused
+                        )
                     }
                 }
                 return@Column
             }
 
             LazyColumn(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                modifier = Modifier.fillMaxSize()
             ) {
                 item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = focusedDeviceName?.let { "Notificações de $it" } ?: "Notificações de Mensagens",
-                                style = MaterialTheme.typography.headlineSmall,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = when {
-                                    paidDaysLeft != null -> "Subscrição paga: $paidDaysLeft ${if (paidDaysLeft == 1) "dia restante" else "dias restantes"} • Texto activo"
-                                    trialDaysLeft != null -> "Teste grátis: $trialDaysLeft ${if (trialDaysLeft == 1) "dia restante" else "dias restantes"} • Texto activo"
-                                    else -> "Texto activo em todas as apps de mensagens"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        OutlinedButton(
-                            onClick = { showShareDialog = true },
-                            enabled = activeChild != null,
-                            modifier = Modifier.testTag("add_shared_notification_button")
-                        ) {
-                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Registar")
-                        }
-                    }
-                }
-
-                item {
-                    Surface(
-                        color = SafeEmerald.copy(alpha = 0.12f),
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, SafeEmerald.copy(alpha = 0.35f)),
-                        modifier = Modifier.fillMaxWidth()
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Row(
-                            modifier = Modifier.padding(12.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Rounded.Shield, contentDescription = null, tint = SafeEmerald)
-                            Spacer(Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Pré-visualização Activa + Protecção",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = SafeEmerald
+                                    text = focusedDeviceName?.let { "Conversas de $it" } ?: "Conversas por contacto",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = "O texto das mensagens (ex.: \"oi\") de todas as apps de mensagens aparece aqui. Palavras-passe, OTP/2FA e dados bancários continuam bloqueados automaticamente.",
-                                    style = MaterialTheme.typography.bodySmall
+                                    text = when {
+                                        paidDaysLeft != null -> "Subscrição activa ($paidDaysLeft d) · Agrupado por nome ou número"
+                                        trialDaysLeft != null -> "Teste grátis ($trialDaysLeft d) · Agrupado por nome ou número"
+                                        else -> "Toque num contacto para abrir o histórico em chat"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { showShareDialog = true },
+                                enabled = activeChild != null,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.testTag("add_shared_notification_button")
+                            ) {
+                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Registar")
+                            }
+                        }
+
+                        // Privacy status bar
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Shield,
+                                    contentDescription = null,
+                                    tint = BrandTeal,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "Mensagens agrupadas por contacto. Senhas, OTP/2FA e dados bancários são filtrados automaticamente.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
                             }
                         }
-                    }
-                }
 
-                if (!listenerEnabled) {
-                    item {
-                        Card(
-                            shape = RoundedCornerShape(16.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                        if (!listenerEnabled) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Acesso a notificações",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    Text(
-                                        text = "Active no telemóvel do filho (após desbloquear com a senha) em Notificações de mensagens.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                TextButton(onClick = { DeviceInfoHelper.openNotificationListenerSettings(context) }) {
-                                    Icon(Icons.Rounded.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Abrir")
-                                }
-                            }
-                        }
-                    }
-                }
-
-                item {
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
-                        placeholder = { Text("Pesquisar por aplicação ou texto...") },
-                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("notifications_search_input")
-                    )
-                }
-
-                item {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        SUPPORTED_NOTIF_APPS.forEach { app ->
-                            FilterChip(
-                                selected = selectedApp == app,
-                                onClick = { selectedApp = app },
-                                label = { Text(app) }
-                            )
-                        }
-                    }
-                }
-
-                if (filteredNotifs.isEmpty()) {
-                    item {
-                        EmptyStatePanel(
-                            icon = Icons.Rounded.NotificationsNone,
-                            title = if (focusedDeviceName != null) {
-                                "Sem notificações de $focusedDeviceName"
-                            } else {
-                                "Sem notificações neste filtro"
-                            },
-                            description = if (focusedDeviceName != null) {
-                                "Quando o telemóvel de $focusedDeviceName receber mensagens, elas aparecerão aqui em tempo real."
-                            } else {
-                                "Quando o dispositivo vinculado receber mensagens, o texto aparecerá aqui em tempo real."
-                            }
-                        )
-                    }
-                } else {
-                    items(filteredNotifs, key = { it.id }) { notif ->
-                        Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(16.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f))
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(14.dp),
-                                verticalAlignment = Alignment.Top
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(40.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(ElectricBlue.copy(alpha = 0.14f)),
-                                    contentAlignment = Alignment.Center
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(
-                                        text = notif.appName.take(2).uppercase(),
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = ElectricBlue,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                                Spacer(Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
+                                    Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = notif.appName,
+                                            text = "Acesso a notificações",
                                             style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.Bold
+                                            fontWeight = FontWeight.SemiBold
                                         )
                                         Text(
-                                            text = DeviceInfoHelper.formatDateTime(notif.timestampMs),
-                                            style = MaterialTheme.typography.labelSmall,
+                                            text = "Active no telemóvel do filho para receber conversas em tempo real.",
+                                            style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
-                                    Spacer(Modifier.height(4.dp))
-                                    Text(
-                                        text = notif.contentPreview,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Spacer(Modifier.height(6.dp))
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        StatusPill(
-                                            text = NotificationCategory.fromRaw(notif.category).labelPt,
-                                            color = ElectricBlue,
-                                            leadingDot = false
-                                        )
-                                        if (notif.sensitiveFiltered) {
-                                            StatusPill(
-                                                text = "Dado sensível filtrado",
-                                                color = SafeEmerald
-                                            )
-                                        }
+                                    TextButton(onClick = { DeviceInfoHelper.openNotificationListenerSettings(context) }) {
+                                        Icon(Icons.Rounded.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Abrir")
                                     }
                                 }
                             }
                         }
+
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            placeholder = { Text("Pesquisar contacto, número ou mensagem...") },
+                            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("notifications_search_input")
+                        )
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            availableApps.forEach { app ->
+                                FilterChip(
+                                    selected = effectiveSelectedApp.equals(app, ignoreCase = true),
+                                    onClick = { selectedApp = app },
+                                    label = { Text(app) }
+                                )
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
+                }
+
+                if (visibleThreads.isEmpty()) {
+                    item {
+                        Box(modifier = Modifier.padding(16.dp)) {
+                            EmptyStatePanel(
+                                icon = Icons.Rounded.NotificationsNone,
+                                title = if (focusedDeviceName != null) {
+                                    "Sem conversas de $focusedDeviceName"
+                                } else {
+                                    "Sem notificações neste filtro"
+                                },
+                                description = "Quando o dispositivo vinculado receber mensagens, cada contacto ou número aparecerá aqui como uma conversa."
+                            )
+                        }
+                    }
+                } else {
+                    items(visibleThreads, key = { it.contactKey }) { thread ->
+                        ContactThreadRow(
+                            thread = thread,
+                            unreadCount = unreadCountByThread[thread.contactKey] ?: 0,
+                            onClick = {
+                                openedCallThread = null
+                                selectedContactKey = thread.contactKey
+                            }
+                        )
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
+                            modifier = Modifier.padding(start = 76.dp, end = 16.dp)
+                        )
                     }
                 }
-                item { Spacer(Modifier.height(16.dp)) }
+                item { Spacer(Modifier.height(18.dp)) }
             }
         } else {
             val totalSeconds = remember(childCalls) { childCalls.sumOf { it.durationSeconds } }
@@ -399,18 +454,20 @@ fun NotificationsScreen(
             }
 
             LazyColumn(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
                             text = "Histórico de Chamadas",
-                            style = MaterialTheme.typography.headlineSmall,
+                            style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Números que ligaram/receberam chamadas e duração exacta.",
+                            text = "Toque numa chamada para abrir o chat completo do contacto.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -422,24 +479,9 @@ fun NotificationsScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        CallSummaryPill(
-                            label = "Total",
-                            value = "${childCalls.size}",
-                            color = ElectricBlue,
-                            modifier = Modifier.weight(1f)
-                        )
-                        CallSummaryPill(
-                            label = "Duração",
-                            value = CallLogHelper.formatCallDuration(totalSeconds),
-                            color = SafeEmerald,
-                            modifier = Modifier.weight(1f)
-                        )
-                        CallSummaryPill(
-                            label = "Perdidas",
-                            value = "$missedCount",
-                            color = AlertRed,
-                            modifier = Modifier.weight(1f)
-                        )
+                        CallSummaryPill("Total", "${childCalls.size}", BrandTeal, Modifier.weight(1f))
+                        CallSummaryPill("Duração", CallLogHelper.formatCallDuration(totalSeconds), SafeGreen, Modifier.weight(1f))
+                        CallSummaryPill("Perdidas", "$missedCount", SosRed, Modifier.weight(1f))
                     }
                 }
 
@@ -450,7 +492,7 @@ fun NotificationsScreen(
                         placeholder = { Text("Pesquisar por número ou contacto...") },
                         leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                         singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("calls_search_input")
@@ -479,35 +521,42 @@ fun NotificationsScreen(
                         EmptyStatePanel(
                             icon = Icons.Rounded.Phone,
                             title = "Sem chamadas registadas",
-                            description = "No telemóvel do filho (desbloqueado com a senha), active a permissão \"Registo de chamadas\" para sincronizar números e durações."
+                            description = "No telemóvel do filho, active a permissão \"Registo de chamadas\" para sincronizar números e durações."
                         )
                     }
                 } else {
                     items(filteredCalls, key = { it.id }) { call ->
                         val type = CallLogType.fromRaw(call.callType)
                         val (icon, color) = when (type) {
-                            CallLogType.INCOMING -> Icons.AutoMirrored.Rounded.CallReceived to SafeEmerald
-                            CallLogType.OUTGOING -> Icons.AutoMirrored.Rounded.CallMade to ElectricBlue
-                            CallLogType.MISSED -> Icons.AutoMirrored.Rounded.CallMissed to AlertRed
+                            CallLogType.INCOMING -> Icons.AutoMirrored.Rounded.CallReceived to SafeGreen
+                            CallLogType.OUTGOING -> Icons.AutoMirrored.Rounded.CallMade to BrandTeal
+                            CallLogType.MISSED -> Icons.AutoMirrored.Rounded.CallMissed to SosRed
                             CallLogType.REJECTED -> Icons.Rounded.PhoneDisabled to WarningAmber
-                            CallLogType.OTHER -> Icons.Rounded.Phone to ElectricBlue
+                            CallLogType.OTHER -> Icons.Rounded.Phone to BrandTeal
                         }
-                        Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(16.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f))
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(role = Role.Button) {
+                                    openedCallThread = ContactThreadGrouper.buildThreadForCallContact(
+                                        contactName = call.contactName,
+                                        phoneNumber = call.phoneNumber,
+                                        notifications = childNotifs,
+                                        callLogs = childCalls
+                                    )
+                                }
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(14.dp),
+                                    .padding(vertical = 10.dp, horizontal = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(42.dp)
-                                        .clip(RoundedCornerShape(12.dp))
+                                        .size(40.dp)
+                                        .clip(CircleShape)
                                         .background(color.copy(alpha = 0.14f)),
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -515,7 +564,7 @@ fun NotificationsScreen(
                                         imageVector = icon,
                                         contentDescription = type.labelPt,
                                         tint = color,
-                                        modifier = Modifier.size(22.dp)
+                                        modifier = Modifier.size(20.dp)
                                     )
                                 }
                                 Spacer(Modifier.width(12.dp))
@@ -523,40 +572,25 @@ fun NotificationsScreen(
                                     Text(
                                         text = call.contactName?.takeIf { it.isNotBlank() } ?: call.phoneNumber,
                                         style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
-                                    if (!call.contactName.isNullOrBlank()) {
-                                        Text(
-                                            text = call.phoneNumber,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    Spacer(Modifier.height(4.dp))
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        StatusPill(text = type.labelPt, color = color, leadingDot = false)
-                                        Text(
-                                            text = DeviceInfoHelper.formatDateTime(call.timestampMs),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.align(Alignment.CenterVertically)
-                                        )
-                                    }
+                                    Text(
+                                        text = "${type.labelPt} · ${DeviceInfoHelper.formatDateTime(call.timestampMs)}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1
+                                    )
                                 }
                                 Spacer(Modifier.width(8.dp))
-                                Surface(
-                                    color = color.copy(alpha = 0.12f),
-                                    shape = RoundedCornerShape(10.dp)
-                                ) {
-                                    Text(
-                                        text = CallLogHelper.formatCallDuration(call.durationSeconds),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = color,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                    )
-                                }
+                                StatusPill(
+                                    text = CallLogHelper.formatCallDuration(call.durationSeconds),
+                                    color = color,
+                                    leadingDot = false
+                                )
                             }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f))
                         }
                     }
                 }
@@ -568,11 +602,489 @@ fun NotificationsScreen(
     if (showShareDialog && activeChild != null) {
         ShareNotificationDialog(
             onDismiss = { showShareDialog = false },
-            onSubmit = { app, cat, text, includePreview ->
-                onShareNotification(activeChild.id, app, cat, text, includePreview)
+            onSubmit = { app, cat, text, includePreview, direction ->
+                onShareNotification(activeChild.id, app, cat, text, includePreview, direction)
                 showShareDialog = false
             }
         )
+    }
+}
+
+private fun nMatchesChild(notif: SharedNotification, child: ChildProfile): Boolean =
+    notif.childId == child.id
+
+@Composable
+private fun ContactThreadRow(
+    thread: ContactChatThread,
+    unreadCount: Int,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .testTag("contact_chat_row_${thread.contactKey}"),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        FamilyMemberAvatar(name = thread.displayName, size = 48.dp)
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = thread.displayName,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = ContactThreadGrouper.formatListTime(thread.latestTimestampMs),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (unreadCount > 0) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    fontWeight = if (unreadCount > 0) FontWeight.Medium else FontWeight.Normal
+                )
+            }
+            Spacer(Modifier.height(3.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (thread.latestIsOutgoing) {
+                        Icon(
+                            imageVector = Icons.Rounded.DoneAll,
+                            contentDescription = "Última enviada",
+                            tint = BrandTeal,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                    Text(
+                        text = buildString {
+                            val appSummary = thread.appNames.firstOrNull()
+                            if (!appSummary.isNullOrBlank()) {
+                                append(appSummary)
+                                append(" · ")
+                            }
+                            append(thread.latestPreview)
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (unreadCount > 0) {
+                    Spacer(Modifier.width(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(BrandTeal)
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                            .testTag("contact_unread_badge_${thread.contactKey}"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "$unreadCount",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = PureWhite,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContactChatThreadView(
+    thread: ContactChatThread,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val listState = rememberLazyListState()
+    val isDark = MaterialTheme.colorScheme.background.red < 0.3f
+
+    // Group chronologically by day header for authentic chat reading experience
+    val groupedByDay = remember(thread.events) {
+        val result = mutableListOf<Pair<String, List<ContactThreadEvent>>>()
+        var currentDay = ""
+        var bucket = mutableListOf<ContactThreadEvent>()
+        for (event in thread.events) {
+            val day = ContactThreadGrouper.formatDayLabel(event.timestampMs)
+            if (day != currentDay) {
+                if (bucket.isNotEmpty()) {
+                    result.add(currentDay to bucket.toList())
+                }
+                currentDay = day
+                bucket = mutableListOf(event)
+            } else {
+                bucket.add(event)
+            }
+        }
+        if (bucket.isNotEmpty()) result.add(currentDay to bucket.toList())
+        result
+    }
+
+    val totalItems = remember(groupedByDay) {
+        groupedByDay.sumOf { 1 + it.second.size }
+    }
+
+    LaunchedEffect(totalItems) {
+        if (totalItems > 0) {
+            listState.scrollToItem(totalItems - 1)
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        // Chat Header Bar
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            shadowElevation = 0.dp
+        ) {
+            Column {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.testTag("contact_chat_back_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "Voltar às conversas",
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    FamilyMemberAvatar(name = thread.displayName, size = 40.dp)
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = thread.displayName,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val subtitle = buildString {
+                            if (thread.outgoingCount > 0) {
+                                append("${thread.incomingCount} rec. · ${thread.outgoingCount} env.")
+                            } else {
+                                append(
+                                    if (thread.notificationCount == 1) "1 recebida"
+                                    else "${thread.notificationCount} recebidas"
+                                )
+                            }
+                            if (thread.callCount > 0) {
+                                append(" · ")
+                                append(if (thread.callCount == 1) "1 chamada" else "${thread.callCount} chamadas")
+                            }
+                            if (thread.appNames.isNotEmpty()) {
+                                append(" · ")
+                                append(thread.appNames.joinToString(", "))
+                            }
+                        }
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                // Compact directional legend so parents distinguish received vs sent immediately
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.background)
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Surface(
+                            modifier = Modifier.size(10.dp),
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.outline)
+                        ) {}
+                        Text(
+                            text = "Recebidas (esquerda)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(10.dp)
+                                .clip(CircleShape)
+                                .background(BrandTeal)
+                        )
+                        Text(
+                            text = "Enviadas (direita)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = BrandTeal,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+            }
+        }
+
+        // Chronological Chat Messages & Call Events
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            item { Spacer(Modifier.height(6.dp)) }
+
+            groupedByDay.forEach { (dayLabel, events) ->
+                item(key = "day_$dayLabel") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(50.dp),
+                            color = if (isDark) MaterialTheme.colorScheme.surfaceVariant else SoftMint
+                        ) {
+                            Text(
+                                text = dayLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+
+                items(events, key = { it.keyId }) { event ->
+                    when (event) {
+                        is ContactThreadEvent.MessageEvent -> {
+                            NotificationChatBubble(
+                                appName = event.notification.appName,
+                                body = event.body,
+                                timestampMs = event.notification.timestampMs,
+                                sensitiveFiltered = event.notification.sensitiveFiltered,
+                                isOutgoing = event.isOutgoing
+                            )
+                        }
+                        is ContactThreadEvent.CallEvent -> {
+                            CallTimelinePill(call = event.call)
+                        }
+                    }
+                }
+            }
+
+            item { Spacer(Modifier.height(10.dp)) }
+        }
+
+        // Read-only parental footer note
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = "Histórico de leitura · Recebidas à esquerda · Enviadas à direita",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun NotificationChatBubble(
+    appName: String,
+    body: String,
+    timestampMs: Long,
+    sensitiveFiltered: Boolean,
+    isOutgoing: Boolean
+) {
+    val bubbleShape = if (isOutgoing) {
+        RoundedCornerShape(
+            topStart = 14.dp,
+            topEnd = 4.dp,
+            bottomEnd = 14.dp,
+            bottomStart = 14.dp
+        )
+    } else {
+        RoundedCornerShape(
+            topStart = 4.dp,
+            topEnd = 14.dp,
+            bottomEnd = 14.dp,
+            bottomStart = 14.dp
+        )
+    }
+
+    val containerColor = if (isOutgoing) BrandTeal else MaterialTheme.colorScheme.surface
+    val border = if (isOutgoing) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+    val bodyColor = if (isOutgoing) PureWhite else MaterialTheme.colorScheme.onSurface
+    val metaColor = if (isOutgoing) PureWhite.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant
+    val appColor = if (isOutgoing) PureWhite else BrandTeal
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(if (isOutgoing) "chat_bubble_outgoing" else "chat_bubble_incoming"),
+        horizontalAlignment = if (isOutgoing) Alignment.End else Alignment.Start
+    ) {
+        Surface(
+            modifier = Modifier.widthIn(max = 310.dp),
+            shape = bubbleShape,
+            color = containerColor,
+            border = border
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = appName,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = appColor,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = if (isOutgoing) "· Enviada" else "· Recebida",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = metaColor,
+                        fontWeight = FontWeight.Medium
+                    )
+                    if (sensitiveFiltered) {
+                        StatusPill(
+                            text = "Filtrado",
+                            color = if (isOutgoing) PureWhite else SafeGreen,
+                            leadingDot = false
+                        )
+                    }
+                }
+                Text(
+                    text = body,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = bodyColor
+                )
+                Row(
+                    modifier = Modifier.align(Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = ContactThreadGrouper.formatMessageTime(timestampMs),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = metaColor
+                    )
+                    if (isOutgoing) {
+                        Icon(
+                            imageVector = Icons.Rounded.DoneAll,
+                            contentDescription = "Enviada",
+                            tint = metaColor,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CallTimelinePill(call: CallLogRecord) {
+    val type = CallLogType.fromRaw(call.callType)
+    val (icon, color) = when (type) {
+        CallLogType.INCOMING -> Icons.AutoMirrored.Rounded.CallReceived to SafeGreen
+        CallLogType.OUTGOING -> Icons.AutoMirrored.Rounded.CallMade to BrandTeal
+        CallLogType.MISSED -> Icons.AutoMirrored.Rounded.CallMissed to SosRed
+        CallLogType.REJECTED -> Icons.Rounded.PhoneDisabled to WarningAmber
+        CallLogType.OTHER -> Icons.Rounded.Phone to BrandTeal
+    }
+    val alignment = when (type) {
+        CallLogType.INCOMING -> Alignment.CenterStart
+        CallLogType.OUTGOING -> Alignment.CenterEnd
+        else -> Alignment.Center
+    }
+    val tag = when (type) {
+        CallLogType.INCOMING -> "call_pill_incoming"
+        CallLogType.OUTGOING -> "call_pill_outgoing"
+        else -> "call_pill_other"
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp)
+            .testTag(tag),
+        contentAlignment = alignment
+    ) {
+        Surface(
+            shape = RoundedCornerShape(50.dp),
+            color = color.copy(alpha = 0.12f),
+            border = BorderStroke(1.dp, color.copy(alpha = 0.28f))
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(icon, contentDescription = type.labelPt, tint = color, modifier = Modifier.size(15.dp))
+                Text(
+                    text = "${type.labelPt} · ${CallLogHelper.formatCallDuration(call.durationSeconds)} · ${ContactThreadGrouper.formatMessageTime(call.timestampMs)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+        }
     }
 }
 
@@ -580,14 +1092,14 @@ fun NotificationsScreen(
 private fun CallSummaryPill(
     label: String,
     value: String,
-    color: androidx.compose.ui.graphics.Color,
+    color: Color,
     modifier: Modifier = Modifier
 ) {
     Surface(
         modifier = modifier,
-        color = color.copy(alpha = 0.1f),
-        shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, color.copy(alpha = 0.3f))
+        color = color.copy(alpha = 0.08f),
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, color.copy(alpha = 0.28f))
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
@@ -611,9 +1123,10 @@ private fun CallSummaryPill(
 @Composable
 private fun ShareNotificationDialog(
     onDismiss: () -> Unit,
-    onSubmit: (String, NotificationCategory, String, Boolean) -> Unit
+    onSubmit: (String, NotificationCategory, String, Boolean, MessageDirection) -> Unit
 ) {
     var selectedApp by remember { mutableStateOf("WhatsApp") }
+    var direction by remember { mutableStateOf(MessageDirection.INCOMING) }
     var text by remember { mutableStateOf("") }
     var allowPreview by remember { mutableStateOf(true) }
 
@@ -622,6 +1135,20 @@ private fun ShareNotificationDialog(
         title = { Text("Registar notificação partilhada") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = direction == MessageDirection.INCOMING,
+                        onClick = { direction = MessageDirection.INCOMING },
+                        label = { Text("Recebida") },
+                        modifier = Modifier.testTag("share_direction_incoming")
+                    )
+                    FilterChip(
+                        selected = direction == MessageDirection.OUTGOING,
+                        onClick = { direction = MessageDirection.OUTGOING },
+                        label = { Text("Enviada") },
+                        modifier = Modifier.testTag("share_direction_outgoing")
+                    )
+                }
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -637,7 +1164,7 @@ private fun ShareNotificationDialog(
                 OutlinedTextField(
                     value = text,
                     onValueChange = { text = it },
-                    label = { Text("Texto da mensagem (filtrado automaticamente)") },
+                    label = { Text("Contacto: mensagem (ex: João: oi)") },
                     modifier = Modifier.fillMaxWidth()
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -655,7 +1182,7 @@ private fun ShareNotificationDialog(
                     val cat = if (selectedApp in listOf("WhatsApp", "Telegram", "SMS", "Signal")) {
                         NotificationCategory.MESSAGE
                     } else NotificationCategory.SOCIAL
-                    onSubmit(selectedApp, cat, text, allowPreview)
+                    onSubmit(selectedApp, cat, text, allowPreview, direction)
                 }
             ) { Text("Partilhar") }
         },

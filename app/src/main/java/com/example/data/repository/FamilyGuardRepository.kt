@@ -9,6 +9,7 @@ import com.example.data.local.CachedAuditEntity
 import com.example.data.local.CachedChildEntity
 import com.example.data.local.FamilyGuardDatabase
 import com.example.data.local.PendingSyncEntity
+import com.example.data.model.ADMIN_EMAIL
 import com.example.data.model.AccountStatus
 import com.example.data.model.AiInsight
 import com.example.data.model.AlertEvent
@@ -39,6 +40,7 @@ import com.example.util.DeviceInfoHelper
 import com.example.util.LocalCallEntry
 import com.example.worker.SyncWorker
 import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
@@ -295,7 +297,7 @@ class FamilyGuardRepository(
                 logPermissionDenied = false,
                 source = userDoc(uid).collection("sharedNotifications")
                     .orderBy("timestampMs", Query.Direction.DESCENDING)
-                    .limit(100)
+                    .limit(250)
                     .snapshots()
                     .map { snap ->
                         snap.toObjects(
@@ -648,7 +650,7 @@ class FamilyGuardRepository(
         displayName: String,
         photoUrl: String?,
         email: String? = null
-    ): Result<Unit> {
+    ): Result<Boolean> {
         var path = "users"
         return try {
             val uid = requireUserId()
@@ -657,23 +659,111 @@ class FamilyGuardRepository(
             val existing = ref.get().await()
             val safeName = displayName.trim().ifBlank { "Utilizador Family Guard" }.take(80)
             val safeEmail = email?.trim()?.takeIf { it.contains("@") }?.take(160)
+            val isAdminUser = safeEmail.equals(ADMIN_EMAIL, ignoreCase = true)
+            val deviceHash = DeviceInfoHelper.getTrialDeviceHash(context)
+            val deviceTrialRef = db.collection("deviceTrials").document(deviceHash)
             val nowMs = System.currentTimeMillis()
+            var deviceTrialReused = false
+
             if (!existing.exists()) {
-                val payload = mapOf(
-                    "userId" to uid,
-                    "displayName" to safeName,
-                    "email" to safeEmail,
-                    "role" to role.name,
-                    "biometricEnabled" to false,
-                    "photoUrl" to photoUrl?.take(500),
-                    "accountStatus" to AccountStatus.TRIAL.name,
-                    "trialStartedAtMs" to nowMs,
-                    "trialEndsAtMs" to (nowMs + FREE_TRIAL_DURATION_MS),
-                    "activatedByAdmin" to false,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                ).filterValues { it != null }
-                ref.set(payload).await()
+                if (isAdminUser) {
+                    val payload = mapOf(
+                        "userId" to uid,
+                        "displayName" to safeName,
+                        "email" to safeEmail,
+                        "role" to role.name,
+                        "biometricEnabled" to false,
+                        "photoUrl" to photoUrl?.take(500),
+                        "accountStatus" to AccountStatus.TRIAL.name,
+                        "trialStartedAtMs" to nowMs,
+                        "trialEndsAtMs" to (nowMs + FREE_TRIAL_DURATION_MS),
+                        "trialDeviceHash" to deviceHash,
+                        "activatedByAdmin" to false,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    ).filterValues { it != null }
+                    ref.set(payload).await()
+                } else {
+                    val existingDeviceTrial = deviceTrialRef.get().await()
+                    if (existingDeviceTrial.exists()) {
+                        val claimedStart = existingDeviceTrial.getLong("trialStartedAtMs") ?: nowMs
+                        val claimedEnd = existingDeviceTrial.getLong("trialEndsAtMs") ?: claimedStart
+                        val firstUserId = existingDeviceTrial.getString("firstUserId")
+                        val payload = mapOf(
+                            "userId" to uid,
+                            "displayName" to safeName,
+                            "email" to safeEmail,
+                            "role" to role.name,
+                            "biometricEnabled" to false,
+                            "photoUrl" to photoUrl?.take(500),
+                            "accountStatus" to AccountStatus.TRIAL.name,
+                            "trialStartedAtMs" to claimedStart,
+                            "trialEndsAtMs" to claimedEnd,
+                            "trialDeviceHash" to deviceHash,
+                            "activatedByAdmin" to false,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        ).filterValues { it != null }
+                        ref.set(payload).await()
+                        deviceTrialReused = firstUserId != uid
+                    } else {
+                        val trialEndMs = nowMs + FREE_TRIAL_DURATION_MS
+                        val deviceTrialPayload = mapOf(
+                            "deviceHash" to deviceHash,
+                            "firstUserId" to uid,
+                            "trialStartedAtMs" to nowMs,
+                            "trialEndsAtMs" to trialEndMs,
+                            "createdAt" to FieldValue.serverTimestamp()
+                        )
+                        val userPayload = mapOf(
+                            "userId" to uid,
+                            "displayName" to safeName,
+                            "email" to safeEmail,
+                            "role" to role.name,
+                            "biometricEnabled" to false,
+                            "photoUrl" to photoUrl?.take(500),
+                            "accountStatus" to AccountStatus.TRIAL.name,
+                            "trialStartedAtMs" to nowMs,
+                            "trialEndsAtMs" to trialEndMs,
+                            "trialDeviceHash" to deviceHash,
+                            "activatedByAdmin" to false,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        ).filterValues { it != null }
+                        try {
+                            val batch = db.batch()
+                            batch.set(deviceTrialRef, deviceTrialPayload)
+                            batch.set(ref, userPayload)
+                            batch.commit().await()
+                        } catch (batchErr: FirebaseFirestoreException) {
+                            // Race guard: if another account claimed this device concurrently, inherit its window.
+                            val raceSnap = deviceTrialRef.get().await()
+                            if (raceSnap.exists()) {
+                                val claimedStart = raceSnap.getLong("trialStartedAtMs") ?: nowMs
+                                val claimedEnd = raceSnap.getLong("trialEndsAtMs") ?: claimedStart
+                                val inheritPayload = mapOf(
+                                    "userId" to uid,
+                                    "displayName" to safeName,
+                                    "email" to safeEmail,
+                                    "role" to role.name,
+                                    "biometricEnabled" to false,
+                                    "photoUrl" to photoUrl?.take(500),
+                                    "accountStatus" to AccountStatus.TRIAL.name,
+                                    "trialStartedAtMs" to claimedStart,
+                                    "trialEndsAtMs" to claimedEnd,
+                                    "trialDeviceHash" to deviceHash,
+                                    "activatedByAdmin" to false,
+                                    "createdAt" to FieldValue.serverTimestamp(),
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                ).filterValues { it != null }
+                                ref.set(inheritPayload).await()
+                                deviceTrialReused = raceSnap.getString("firstUserId") != uid
+                            } else {
+                                throw batchErr
+                            }
+                        }
+                    }
+                }
             } else if (!existing.contains("accountStatus")) {
                 // One-time migration for legacy profiles created before trial tracking
                 val update = mapOf(
@@ -697,8 +787,41 @@ class FamilyGuardRepository(
                     "updatedAt" to FieldValue.serverTimestamp()
                 ).filterValues { it != null }
                 ref.update(update).await()
+
+                if (!isAdminUser) {
+                    val existingStart = existing.getLong("trialStartedAtMs")
+                    val existingEnd = existing.getLong("trialEndsAtMs")
+                    if (existingStart != null && existingEnd != null) {
+                        try {
+                            val dtSnap = deviceTrialRef.get().await()
+                            if (!dtSnap.exists()) {
+                                deviceTrialRef.set(
+                                    mapOf(
+                                        "deviceHash" to deviceHash,
+                                        "firstUserId" to uid,
+                                        "trialStartedAtMs" to existingStart,
+                                        "trialEndsAtMs" to existingEnd,
+                                        "createdAt" to FieldValue.serverTimestamp()
+                                    )
+                                ).await()
+                            } else {
+                                val firstUserId = dtSnap.getString("firstUserId")
+                                val dtStart = dtSnap.getLong("trialStartedAtMs")
+                                val dtEnd = dtSnap.getLong("trialEndsAtMs")
+                                deviceTrialReused = firstUserId != null &&
+                                    firstUserId != uid &&
+                                    dtStart == existingStart &&
+                                    dtEnd == existingEnd
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Log.w("FamilyGuardRepo", "Skipped deviceTrial backfill: ${e.message}")
+                        }
+                    }
+                }
             }
-            Result.success(Unit)
+            Result.success(deviceTrialReused)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -745,7 +868,7 @@ class FamilyGuardRepository(
             require(safeName.isNotBlank()) { "Indique o nome do filho." }
             val battery = DeviceInfoHelper.getBatterySnapshot(context)
             val safeModel = deviceModel.trim().ifBlank { DeviceInfoHelper.getDeviceModel() }.take(80)
-            val safeLimit = dailyLimitMinutes.coerceIn(15, 1440)
+            val safeLimit = if (dailyLimitMinutes <= 0) 0 else dailyLimitMinutes.coerceIn(15, 1440)
             val ref = userDoc(uid).collection("children").document()
             path = ref.path
             val payload = mapOf(
@@ -798,7 +921,7 @@ class FamilyGuardRepository(
             ref.update(
                 mapOf(
                     "name" to safeName,
-                    "dailyLimitMinutes" to dailyLimitMinutes.coerceIn(15, 1440),
+                    "dailyLimitMinutes" to if (dailyLimitMinutes <= 0) 0 else dailyLimitMinutes.coerceIn(15, 1440),
                     "studySchedule" to studySchedule.trim().take(60),
                     "bedtimeSchedule" to bedtimeSchedule.trim().take(60),
                     "sharingNotifications" to sharingNotifications,
@@ -1119,7 +1242,8 @@ class FamilyGuardRepository(
         category: NotificationCategory,
         rawText: String,
         allowPreview: Boolean,
-        targetOwnerUid: String? = null
+        targetOwnerUid: String? = null,
+        direction: com.example.data.model.MessageDirection = com.example.data.model.MessageDirection.INCOMING
     ): Result<Unit> {
         val sanitized = SensitiveDataFilter.sanitizeNotification(rawText, includePreview = allowPreview)
         val nowMs = System.currentTimeMillis()
@@ -1135,6 +1259,7 @@ class FamilyGuardRepository(
                 put("category", category.name)
                 put("contentPreview", sanitized.safePreview)
                 put("sensitiveFiltered", sanitized.wasFiltered)
+                put("direction", direction.name)
                 put("timestampMs", nowMs)
             }
             dao.enqueueSyncEvent(
@@ -1153,6 +1278,7 @@ class FamilyGuardRepository(
                     "category" to category.name,
                     "contentPreview" to sanitized.safePreview.take(240),
                     "sensitiveFiltered" to sanitized.wasFiltered,
+                    "direction" to direction.name,
                     "timestampMs" to nowMs,
                     "createdAt" to FieldValue.serverTimestamp()
                 )
@@ -1367,7 +1493,8 @@ class FamilyGuardRepository(
                     )
                 ).await()
             }
-            logAuditEvent("UPDATE_APP_RULE", "Definiu regra para $safeName (${dailyLimitMinutes} min/dia)", childId)
+            val limitAuditLabel = if (dailyLimitMinutes <= 0) "sem limite" else "${dailyLimitMinutes.coerceIn(1, 1440)} min/dia"
+            logAuditEvent("UPDATE_APP_RULE", "Definiu regra para $safeName ($limitAuditLabel)", childId)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1810,24 +1937,79 @@ class FamilyGuardRepository(
 
     // ---- Account & Data Deletion ----
 
-    suspend fun deleteAllFamilyData(): Result<Unit> {
+    sealed interface AccountDeletionOutcome {
+        data object Completed : AccountDeletionOutcome
+        data object DataDeletedReauthRequired : AccountDeletionOutcome
+    }
+
+    suspend fun deleteAllFamilyData(): Result<AccountDeletionOutcome> {
         return try {
-            val uid = requireUserId()
+            val currentUser = auth.currentUser
+                ?: return Result.failure(IllegalStateException("Inicie sessão novamente antes de eliminar a conta."))
+            val uid = currentUser.uid
             val subCollections = listOf(
                 "children", "linkedDevices", "sharedNotifications", "callLogs", "safeZones",
                 "locationHistory", "appUsage", "alerts", "alertSettings",
                 "auditLogs", "aiInsights", "guardians"
             )
+            // If this account is linked as a co-guardian, attempt to detach cleanly first.
+            val profileSnap = try {
+                userDoc(uid).get().await()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            val linkedOwnerUid = profileSnap?.getString("linkedFamilyOwnerUid")
+            if (!linkedOwnerUid.isNullOrBlank()) {
+                try {
+                    userDoc(linkedOwnerUid).collection("guardians").document(uid).delete().await()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w("FamilyGuardRepo", "Co-guardian detach skipped: ${e.message}")
+                }
+            }
+            // Note: deviceTrials/{deviceHash} and billingOrders are intentionally preserved
+            // for 5-day trial anti-abuse protection and payment audit compliance.
             for (col in subCollections) {
-                val snap = userDoc(uid).collection(col).get().await()
-                for (doc in snap.documents) {
-                    doc.reference.delete().await()
+                try {
+                    val snap = userDoc(uid).collection(col).get().await()
+                    for (doc in snap.documents) {
+                        try {
+                            doc.reference.delete().await()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: FirebaseFirestoreException) {
+                            if (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                                Log.w("FamilyGuardRepo", "Skip restricted delete on $col/${doc.id}")
+                            } else {
+                                throw e
+                            }
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: FirebaseFirestoreException) {
+                    if (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                        Log.w("FamilyGuardRepo", "Skip restricted collection $col during account deletion")
+                    } else {
+                        throw e
+                    }
                 }
             }
             userDoc(uid).delete().await()
             dao.clearChildren()
             dao.clearAuditLogs()
-            Result.success(Unit)
+
+            return try {
+                currentUser.delete().await()
+                Result.success(AccountDeletionOutcome.Completed)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: FirebaseAuthRecentLoginRequiredException) {
+                Result.success(AccountDeletionOutcome.DataDeletedReauthRequired)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

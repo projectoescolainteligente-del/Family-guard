@@ -16,11 +16,12 @@
         "accountStatus": { "type": "string", "enum": ["TRIAL", "ACTIVE", "SUSPENDED"], "description": "Estado da conta gerido pelo administrador (5 dias grátis, activa ou suspensa)." },
         "trialStartedAtMs": { "type": "integer", "description": "Epoch ms de início do teste grátis de 5 dias." },
         "trialEndsAtMs": { "type": "integer", "description": "Epoch ms de fim do teste grátis (exactamente +5 dias)." },
+        "trialDeviceHash": { "type": "string", "description": "Hash SHA-256 (64 hex) do dispositivo que registou o teste grátis de 5 dias." },
         "activatedByAdmin": { "type": "boolean", "description": "Se a conta foi activada manualmente pelo administrador." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Data de criação (FieldValue.serverTimestamp())." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Data de actualização (FieldValue.serverTimestamp())." }
       },
-      "required": ["userId", "displayName", "role", "accountStatus", "trialStartedAtMs", "trialEndsAtMs", "createdAt", "updatedAt"]
+      "required": ["userId", "displayName", "role", "accountStatus", "trialStartedAtMs", "trialEndsAtMs", "trialDeviceHash", "createdAt", "updatedAt"]
     },
     "ChildProfile": {
       "title": "ChildProfile",
@@ -281,12 +282,12 @@
     },
     "BillingSubscription": {
       "title": "BillingSubscription",
-      "description": "Subscrição individual paga (100 MZN / 30 dias) por conta de encarregado, gerida exclusivamente pelo UID técnico de facturação e separada do teste grátis de 5 dias e da activação manual pelo administrador.",
+      "description": "Subscrição individual paga (200 MZN / 30 dias) por conta de encarregado, gerida exclusivamente pelo UID técnico de facturação e separada do teste grátis de 5 dias e da activação manual pelo administrador.",
       "type": "object",
       "properties": {
         "userId": { "type": "string", "description": "UID Firebase Auth da conta cliente (igual ao ID do documento)." },
-        "planId": { "type": "string", "enum": ["individual_100mzn_30d"], "description": "Identificador fixo do plano individual." },
-        "amountMzn": { "type": "integer", "enum": [100], "description": "Valor fixo da subscrição em Meticais (100 MZN)." },
+        "planId": { "type": "string", "enum": ["individual_200mzn_30d"], "description": "Identificador fixo do plano individual." },
+        "amountMzn": { "type": "integer", "enum": [200], "description": "Valor fixo da subscrição em Meticais (200 MZN)." },
         "currency": { "type": "string", "enum": ["MZN"], "description": "Moeda fixa." },
         "durationDays": { "type": "integer", "enum": [30], "description": "Duração fixa do ciclo em dias (30 dias)." },
         "status": { "type": "string", "enum": ["PENDING", "ACTIVE", "EXPIRED", "CANCELLED"], "description": "Estado da subscrição paga (independente de users/{userId}.accountStatus)." },
@@ -307,13 +308,13 @@
     },
     "BillingOrder": {
       "title": "BillingOrder",
-      "description": "Registo de pedido/pagamento individual de 100 MZN por 30 dias. Imutável após estado terminal (PAID só pode transitar para REFUNDED; FAILED/CANCELLED/REFUNDED são terminais).",
+      "description": "Registo de pedido/pagamento individual de 200 MZN por 30 dias. Imutável após estado terminal (PAID só pode transitar para REFUNDED; FAILED/CANCELLED/REFUNDED são terminais).",
       "type": "object",
       "properties": {
         "orderId": { "type": "string", "description": "ID único do pedido (igual ao ID do documento)." },
         "userId": { "type": "string", "description": "UID Firebase Auth da conta cliente proprietária do pedido." },
-        "planId": { "type": "string", "enum": ["individual_100mzn_30d"], "description": "Identificador fixo do plano individual." },
-        "amountMzn": { "type": "integer", "enum": [100], "description": "Valor fixo do pedido em Meticais (100 MZN)." },
+        "planId": { "type": "string", "enum": ["individual_200mzn_30d"], "description": "Identificador fixo do plano individual." },
+        "amountMzn": { "type": "integer", "enum": [200], "description": "Valor fixo do pedido em Meticais (200 MZN)." },
         "currency": { "type": "string", "enum": ["MZN"], "description": "Moeda fixa." },
         "durationDays": { "type": "integer", "enum": [30], "description": "Duração fixa adquirida em dias (30 dias)." },
         "status": { "type": "string", "enum": ["PENDING", "PAID", "FAILED", "CANCELLED", "REFUNDED"], "description": "Estado do pedido/pagamento." },
@@ -331,6 +332,19 @@
         "orderId", "userId", "planId", "amountMzn", "currency", "durationDays",
         "status", "provider", "createdByUid", "createdAt", "updatedAt"
       ]
+    },
+    "DeviceTrial": {
+      "title": "DeviceTrial",
+      "description": "Registo imutável por dispositivo (hash SHA-256 do ANDROID_ID) para impedir reinício do teste grátis de 5 dias ao terminar sessão, limpar dados ou usar novo e-mail.",
+      "type": "object",
+      "properties": {
+        "deviceHash": { "type": "string", "description": "Hash SHA-256 (64 hex minúsculos)." },
+        "firstUserId": { "type": "string", "description": "UID da primeira conta que reclamou o teste neste dispositivo." },
+        "trialStartedAtMs": { "type": "integer", "description": "Epoch ms de início do teste grátis original do dispositivo." },
+        "trialEndsAtMs": { "type": "integer", "description": "Epoch ms de término do teste grátis original do dispositivo." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "FieldValue.serverTimestamp()" }
+      },
+      "required": ["deviceHash", "firstUserId", "trialStartedAtMs", "trialEndsAtMs", "createdAt"]
     }
   },
   "firestore": {
@@ -396,11 +410,15 @@
     },
     "/billingSubscriptions/{userId}": {
       "schema": { "$ref": "#/entities/BillingSubscription" },
-      "description": "Estado e validade paga da subscrição individual de 100 MZN por 30 dias. Escrita exclusiva pelo UID técnico ts8JSeZT1XTvpFOHR6AO1snq3BC3."
+      "description": "Estado e validade paga da subscrição individual de 200 MZN por 30 dias. Escrita exclusiva pelo UID técnico ts8JSeZT1XTvpFOHR6AO1snq3BC3."
     },
     "/billingOrders/{orderId}": {
       "schema": { "$ref": "#/entities/BillingOrder" },
-      "description": "Registos de pedidos e pagamentos individuais (100 MZN / 30 dias). Escrita exclusiva pelo UID técnico ts8JSeZT1XTvpFOHR6AO1snq3BC3."
+      "description": "Registos de pedidos e pagamentos individuais (200 MZN / 30 dias). Escrita exclusiva pelo UID técnico ts8JSeZT1XTvpFOHR6AO1snq3BC3."
+    },
+    "/deviceTrials/{deviceHash}": {
+      "schema": { "$ref": "#/entities/DeviceTrial" },
+      "description": "Bloqueio imutável por dispositivo para o teste grátis de 5 dias (apenas o administrador pode apagar/repor)."
     }
   }
 }

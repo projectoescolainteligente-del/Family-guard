@@ -150,7 +150,7 @@ fun BillingRenewalSection(
             color = MaterialTheme.colorScheme.onBackground
         )
 
-        // Commercial Hero Card: 100 MT / 30 dias / Teste gratuito de 5 dias
+        // Commercial Hero Card: 200 MT / 30 dias / Teste gratuito de 5 dias
         SubscriptionCard(
             badgeText = badgeText,
             badgeColor = badgeColor,

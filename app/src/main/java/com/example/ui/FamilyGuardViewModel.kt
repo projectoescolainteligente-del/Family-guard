@@ -41,6 +41,7 @@ import com.example.data.repository.ParentalAiRepository
 import com.example.util.CallLogHelper
 import com.example.util.DeviceInfoHelper
 import com.example.util.LocationHelper
+import com.example.util.UsageStatsHelper
 import com.example.worker.SyncWorker
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
@@ -81,6 +82,9 @@ internal fun findUnpairedChild(children: List<ChildProfile>): ChildProfile? =
 
 internal fun isTrialAddBlocked(isTrialRestricted: Boolean, children: List<ChildProfile>): Boolean =
     isTrialRestricted && children.isNotEmpty()
+
+internal fun isNotificationsAllowedForRole(role: UserRole): Boolean =
+    role == UserRole.PARENT
 
 class FamilyGuardViewModel(
     private val appContext: Context,
@@ -198,12 +202,21 @@ class FamilyGuardViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), false)
 
     private val _notificationsAccessDenied = MutableStateFlow(false)
+    private val _deviceTrialReused = MutableStateFlow(false)
+    val deviceTrialReused: StateFlow<Boolean> = _deviceTrialReused.asStateFlow()
+
+    val isParentMode: StateFlow<Boolean> = prefs
+        .map { isNotificationsAllowedForRole(UserRole.fromRaw(it.selectedRole)) }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), true)
 
     private val canSubscribeNotifications: StateFlow<Boolean> = combine(
         userProfile,
-        billingSubscription
-    ) { profile, sub ->
-        if (isAdmin) true
+        billingSubscription,
+        isParentMode
+    ) { profile, sub, parentMode ->
+        if (!parentMode) false
+        else if (isAdmin) true
         else if (profile == null) false
         else if (profile.isSuspended()) false
         else profile.canViewNotifications() || (sub?.isActivePaid() == true)
@@ -212,14 +225,16 @@ class FamilyGuardViewModel(
             if (!allowed) _notificationsAccessDenied.value = false
         }
         .distinctUntilChanged()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), isAdmin)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), false)
 
     val canViewNotifications: StateFlow<Boolean> = combine(
         userProfile,
         billingSubscription,
-        _notificationsAccessDenied
-    ) { profile, sub, denied ->
-        if (isAdmin) true
+        _notificationsAccessDenied,
+        isParentMode
+    ) { profile, sub, denied, parentMode ->
+        if (!parentMode) false
+        else if (isAdmin) true
         else if (denied) false
         else if (profile == null) true
         else if (profile.isSuspended()) false
@@ -306,11 +321,12 @@ class FamilyGuardViewModel(
     @OptIn(ExperimentalCoroutinesApi::class)
     val callLogs: StateFlow<List<CallLogRecord>> = combine(
         activeFamilyOwnerUid,
+        isParentMode,
         isSuspended
-    ) { familyUid, suspended ->
-        familyUid to suspended
-    }.flatMapLatest { (familyUid, suspended) ->
-        if (suspended) flowOf(emptyList())
+    ) { familyUid, parentMode, suspended ->
+        Triple(familyUid, parentMode, suspended)
+    }.flatMapLatest { (familyUid, parentMode, suspended) ->
+        if (!parentMode || suspended) flowOf(emptyList())
         else repository.observeCallLogs(familyUid).guardStream(emptyList(), "Chamadas")
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
@@ -336,11 +352,16 @@ class FamilyGuardViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    val alerts: StateFlow<List<AlertEvent>> = activeFamilyOwnerUid
-        .flatMapLatest { familyUid ->
-            repository.observeAlerts(familyUid).guardStream(emptyList(), "Alertas")
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+    val alerts: StateFlow<List<AlertEvent>> = combine(
+        activeFamilyOwnerUid,
+        isParentMode,
+        isSuspended
+    ) { familyUid, parentMode, suspended ->
+        Triple(familyUid, parentMode, suspended)
+    }.flatMapLatest { (familyUid, parentMode, suspended) ->
+        if (!parentMode || suspended) flowOf(emptyList())
+        else repository.observeAlerts(familyUid).guardStream(emptyList(), "Alertas")
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val alertPreferences: StateFlow<List<AlertPreference>> = activeFamilyOwnerUid
@@ -391,7 +412,11 @@ class FamilyGuardViewModel(
                 displayName = user?.displayName ?: "Encarregado",
                 photoUrl = user?.photoUrl?.toString(),
                 email = user?.email
-            )
+            ).onSuccess { reused ->
+                if (reused) {
+                    _deviceTrialReused.value = true
+                }
+            }
             refreshBillingServerStatusInternal()
         }
         // Auto-approve any pairing code claimed by a child device for this parent account
@@ -440,7 +465,11 @@ class FamilyGuardViewModel(
                 displayName = user?.displayName ?: role.labelPt,
                 photoUrl = user?.photoUrl?.toString(),
                 email = user?.email
-            )
+            ).onSuccess { reused ->
+                if (reused) {
+                    _deviceTrialReused.value = true
+                }
+            }
         }
     }
 
@@ -642,7 +671,7 @@ class FamilyGuardViewModel(
     ) {
         if (isTrialAddBlocked(isTrialRestricted.value, children.value)) {
             showMessage(
-                "O teste de 5 dias permite apenas 1 perfil de filho, sem troca. Renove o plano (100 MT) para adicionar mais perfis.",
+                "O teste de 5 dias permite apenas 1 perfil de filho, sem troca. Renove o plano (200 MT) para adicionar mais perfis.",
                 isError = true
             )
             onBlockedByTrial?.invoke()
@@ -922,7 +951,8 @@ class FamilyGuardViewModel(
         appName: String,
         category: NotificationCategory,
         content: String,
-        allowPreview: Boolean
+        allowPreview: Boolean,
+        direction: com.example.data.model.MessageDirection = com.example.data.model.MessageDirection.INCOMING
     ) {
         viewModelScope.launch {
             val targetOwner = prefs.value.pairedParentUid.takeIf { prefs.value.selectedRole == UserRole.CHILD.name }
@@ -932,7 +962,8 @@ class FamilyGuardViewModel(
                 category = category,
                 rawText = content,
                 allowPreview = allowPreview,
-                targetOwnerUid = targetOwner
+                targetOwnerUid = targetOwner,
+                direction = direction
             ).onSuccess {
                 showMessage("Notificação filtrada e partilhada com segurança.")
             }.onFailure {
@@ -978,6 +1009,41 @@ class FamilyGuardViewModel(
             }.onFailure { err ->
                 showMessage(friendlyFirestoreMessage(err), isError = true)
             }
+        }
+    }
+
+    fun syncChildTelemetryNow() {
+        viewModelScope.launch {
+            SyncWorker.enqueueImmediate(appContext)
+            if (UsageStatsHelper.hasUsageStatsPermission(appContext)) {
+                showMessage("Sincronização de tempo de ecrã e localização iniciada.")
+            } else {
+                showMessage("Sincronização de dispositivo iniciada.")
+            }
+        }
+    }
+
+    fun setAutoLocationSync(enabled: Boolean) {
+        viewModelScope.launch {
+            preferences.setAutoLocationSyncEnabled(enabled)
+            if (enabled) SyncWorker.enqueueImmediate(appContext)
+            showMessage(
+                if (enabled) "Localização periódica activada."
+                else "Localização periódica desactivada."
+            )
+        }
+    }
+
+    fun markAlertNotified(createdAtMs: Long) {
+        viewModelScope.launch {
+            preferences.setLastNotifiedAlertMs(createdAtMs)
+        }
+    }
+
+    fun markNotificationThreadsRead(updates: Map<String, Long>) {
+        if (updates.isEmpty()) return
+        viewModelScope.launch {
+            preferences.markThreadsRead(updates)
         }
     }
 
@@ -1193,9 +1259,19 @@ class FamilyGuardViewModel(
             _isBusy.value = true
             val res = repository.deleteAllFamilyData()
             _isBusy.value = false
-            res.onSuccess {
+            res.onSuccess { outcome ->
                 preferences.clearPairedLink()
-                showMessage("Todos os dados da família foram eliminados.")
+                when (outcome) {
+                    FamilyGuardRepository.AccountDeletionOutcome.Completed -> {
+                        showMessage("A sua conta e dados pessoais foram eliminados. O registo do teste de 5 dias deste dispositivo permanece protegido.")
+                    }
+                    FamilyGuardRepository.AccountDeletionOutcome.DataDeletedReauthRequired -> {
+                        showMessage(
+                            "Dados eliminados. Para concluir a remoção do login Google, inicie sessão novamente e toque em Eliminar conta e dados.",
+                            isError = true
+                        )
+                    }
+                }
                 onComplete()
             }.onFailure {
                 showMessage(friendlyFirestoreMessage(it), isError = true)
