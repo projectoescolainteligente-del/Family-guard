@@ -59,7 +59,7 @@ interface FamilyGuardDao {
     @Query("DELETE FROM cached_children")
     suspend fun clearChildren()
 
-    @Query("SELECT * FROM pending_sync_events ORDER BY createdAtMs ASC LIMIT 50")
+    @Query("SELECT * FROM pending_sync_events ORDER BY retryCount ASC, createdAtMs DESC LIMIT 50")
     suspend fun getPendingSyncEvents(): List<PendingSyncEntity>
 
     @Query("SELECT COUNT(*) FROM pending_sync_events")

@@ -23,7 +23,13 @@ object CallLogHelper {
             Manifest.permission.READ_CALL_LOG
         ) == PackageManager.PERMISSION_GRANTED
 
-    fun readRecentCallLogs(context: Context, limit: Int = 50): List<LocalCallEntry> {
+    fun buildCallDocId(entry: LocalCallEntry): String {
+        val safeTs = entry.timestampMs.coerceAtLeast(1L)
+        val phoneHash = (entry.phoneNumber.hashCode().toLong() and 0xffffffffL).toString(16)
+        return "call_${safeTs}_$phoneHash"
+    }
+
+    fun readRecentCallLogs(context: Context, limit: Int = 150): List<LocalCallEntry> {
         if (!hasCallLogPermission(context)) return emptyList()
         val results = mutableListOf<LocalCallEntry>()
         val projection = arrayOf(

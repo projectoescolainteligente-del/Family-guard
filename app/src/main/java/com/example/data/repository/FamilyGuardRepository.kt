@@ -8,6 +8,7 @@ import com.example.data.handleFirestoreError
 import com.example.data.local.CachedAuditEntity
 import com.example.data.local.CachedChildEntity
 import com.example.data.local.FamilyGuardDatabase
+import com.example.data.local.NotificationDedupStore
 import com.example.data.local.PendingSyncEntity
 import com.example.data.model.ADMIN_EMAIL
 import com.example.data.model.AccountStatus
@@ -36,6 +37,7 @@ import com.example.data.model.UserRole
 import com.example.data.model.ZoneType
 import com.example.security.ChildLockHelper
 import com.example.security.SensitiveDataFilter
+import com.example.util.CallLogHelper
 import com.example.util.DeviceInfoHelper
 import com.example.util.LocalCallEntry
 import com.example.worker.SyncWorker
@@ -297,7 +299,7 @@ class FamilyGuardRepository(
                 logPermissionDenied = false,
                 source = userDoc(uid).collection("sharedNotifications")
                     .orderBy("timestampMs", Query.Direction.DESCENDING)
-                    .limit(250)
+                    .limit(500)
                     .snapshots()
                     .map { snap ->
                         snap.toObjects(
@@ -321,7 +323,7 @@ class FamilyGuardRepository(
                 uid = uid,
                 source = userDoc(uid).collection("callLogs")
                     .orderBy("timestampMs", Query.Direction.DESCENDING)
-                    .limit(100)
+                    .limit(250)
                     .snapshots()
                     .map { snap ->
                         snap.toObjects(
@@ -1305,11 +1307,14 @@ class FamilyGuardRepository(
         var uploaded = 0
         var maxTimestamp = 0L
         var lastPath = "users/$ownerUid/callLogs"
+        var lastError: Exception? = null
         return try {
             for (entry in entries.sortedBy { it.timestampMs }) {
+                val docId = CallLogHelper.buildCallDocId(entry)
+                if (NotificationDedupStore.contains(context, ownerUid, childId, docId)) {
+                    continue
+                }
                 val safeTs = entry.timestampMs.coerceAtLeast(1L)
-                val phoneHash = (entry.phoneNumber.hashCode().toLong() and 0xffffffffL).toString(16)
-                val docId = "call_${safeTs}_$phoneHash"
                 val ref = userDoc(ownerUid).collection("callLogs").document(docId)
                 lastPath = ref.path
                 val payload = mapOf(
@@ -1322,11 +1327,34 @@ class FamilyGuardRepository(
                     "timestampMs" to safeTs,
                     "createdAt" to FieldValue.serverTimestamp()
                 ).filterValues { it != null }
-                ref.set(payload).await()
-                uploaded++
-                if (safeTs > maxTimestamp) maxTimestamp = safeTs
+                try {
+                    ref.set(payload).await()
+                    NotificationDedupStore.markSent(context, ownerUid, childId, docId)
+                    uploaded++
+                    if (safeTs > maxTimestamp) maxTimestamp = safeTs
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: FirebaseFirestoreException) {
+                    if (e.code == FirebaseFirestoreException.Code.ALREADY_EXISTS ||
+                        e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
+                    ) {
+                        // Existing call log doc cannot be updated (`allow update: if false`).
+                        NotificationDedupStore.markSent(context, ownerUid, childId, docId)
+                    } else {
+                        lastError = e
+                        Log.w("FamilyGuardRepo", "Call log write skipped $docId: ${e.code}")
+                    }
+                } catch (e: Exception) {
+                    lastError = e
+                    Log.w("FamilyGuardRepo", "Call log write skipped $docId: ${e.message}")
+                }
             }
-            Result.success(uploaded to maxTimestamp)
+            if (uploaded == 0 && lastError != null) {
+                handleFirestoreError(lastError, OperationType.CREATE, lastPath)
+                Result.failure(lastError)
+            } else {
+                Result.success(uploaded to maxTimestamp)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

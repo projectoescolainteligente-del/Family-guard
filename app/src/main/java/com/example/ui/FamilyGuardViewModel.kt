@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.friendlyFirestoreMessage
 import com.example.data.local.AppPreferences
 import com.example.data.local.LocalPrefsState
+import com.example.data.local.NotificationDedupStore
 import com.example.data.model.ADMIN_EMAIL
 import com.example.data.model.AccountStatus
 import com.example.data.model.AiInsight
@@ -146,6 +147,7 @@ class FamilyGuardViewModel(
         .distinctUntilChanged()
         .onEach { ownerUid ->
             repository.setActiveFamilyOwnerUid(ownerUid.takeIf { it != currentUserId })
+            _notificationsAccessDenied.value = false
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), currentUserId)
 
@@ -989,10 +991,18 @@ class FamilyGuardViewModel(
                 return@launch
             }
             val targetOwner = if (isChildMode) currentPrefs.pairedParentUid else currentUserId
+            val ownerForDedup = targetOwner ?: currentUserId
             val lastTs = currentPrefs.lastSyncedCallTimestampMs
             val entries = withContext(Dispatchers.IO) {
-                CallLogHelper.readRecentCallLogs(appContext, limit = 50)
-                    .filter { it.timestampMs > lastTs }
+                CallLogHelper.readRecentCallLogs(appContext, limit = 150)
+                    .filter {
+                        !NotificationDedupStore.contains(
+                            appContext,
+                            ownerForDedup,
+                            childId,
+                            CallLogHelper.buildCallDocId(it)
+                        )
+                    }
             }
             if (entries.isEmpty()) {
                 showMessage("Sem novas chamadas para sincronizar.")

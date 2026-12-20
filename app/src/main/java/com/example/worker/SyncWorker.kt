@@ -14,6 +14,7 @@ import androidx.work.WorkerParameters
 import com.example.R
 import com.example.data.local.AppPreferences
 import com.example.data.local.FamilyGuardDatabase
+import com.example.data.local.NotificationDedupStore
 import com.example.data.model.AlertEvent
 import com.example.data.model.UserRole
 import com.example.util.CallLogHelper
@@ -51,61 +52,135 @@ class SyncWorker(
 
         return try {
             val pending = dao.getPendingSyncEvents()
+            var hadTransientFailure = false
             for (event in pending) {
                 val targetOwner = event.targetOwnerUid.ifBlank { uid }
-                val json = JSONObject(event.payloadJson)
-                when (event.eventType) {
-                    "NOTIFICATION" -> {
-                        val rawDirection = json.optString("direction", "INCOMING")
-                        val safeDirection = if (rawDirection.equals("OUTGOING", ignoreCase = true)) "OUTGOING" else "INCOMING"
-                        val allowedCategories = setOf("SOCIAL", "MESSAGE", "SYSTEM", "SAFETY", "EDUCATION", "OTHER")
-                        val rawCategory = json.optString("category", "OTHER")
-                        val safeCategory = if (rawCategory in allowedCategories) rawCategory else "OTHER"
-                        val safeAppName = json.optString("appName", "Aplicação").trim().ifBlank { "Aplicação" }.take(60)
-                        val safePreview = json.optString("contentPreview", "Notificação partilhada").take(240)
-                        val safePackage = json.optString("packageName").trim().take(160).takeIf { it.isNotBlank() }
-                        val map = mapOf(
-                            "userId" to targetOwner,
-                            "childId" to json.optString("childId", "default").ifBlank { "default" }.take(128),
-                            "appName" to safeAppName,
-                            "packageName" to safePackage,
-                            "category" to safeCategory,
-                            "contentPreview" to safePreview,
-                            "sensitiveFiltered" to json.optBoolean("sensitiveFiltered", true),
-                            "direction" to safeDirection,
-                            "timestampMs" to json.optLong("timestampMs", System.currentTimeMillis()),
-                            "createdAt" to FieldValue.serverTimestamp()
-                        ).filterValues { it != null }
-                        db.collection("users").document(targetOwner)
-                            .collection("sharedNotifications")
-                            .document(event.dedupKey)
-                            .set(map)
-                            .await()
-                    }
-                    "ALERT" -> {
-                        val map = mutableMapOf<String, Any?>(
-                            "userId" to targetOwner,
-                            "childId" to json.optString("childId", "default"),
-                            "childName" to json.optString("childName", "Dispositivo"),
-                            "alertType" to json.optString("alertType", "SOS"),
-                            "severity" to json.optString("severity", "CRITICAL"),
-                            "title" to json.optString("title", "Alerta Family Guard"),
-                            "message" to json.optString("message", "Alerta sincronizado offline."),
-                            "acknowledged" to false,
-                            "createdAtMs" to json.optLong("createdAtMs", System.currentTimeMillis()),
-                            "createdAt" to FieldValue.serverTimestamp()
-                        )
-                        if (json.has("batteryPercent")) map["batteryPercent"] = json.optInt("batteryPercent")
-                        if (json.has("latitude")) map["latitude"] = json.optDouble("latitude")
-                        if (json.has("longitude")) map["longitude"] = json.optDouble("longitude")
-                        db.collection("users").document(targetOwner)
-                            .collection("alerts")
-                            .document(event.dedupKey)
-                            .set(map.filterValues { it != null })
-                            .await()
-                    }
+                val json = try {
+                    JSONObject(event.payloadJson)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Dropped malformed sync event ${event.dedupKey}: ${e.message}")
+                    dao.markSynced(event.dedupKey)
+                    continue
                 }
-                dao.markSynced(event.dedupKey)
+                val eventChildId = json.optString("childId", "default").ifBlank { "default" }.take(128)
+                try {
+                    when (event.eventType) {
+                        "NOTIFICATION" -> {
+                            val rawDirection = json.optString("direction", "INCOMING")
+                            val safeDirection = if (rawDirection.equals("OUTGOING", ignoreCase = true)) "OUTGOING" else "INCOMING"
+                            val allowedCategories = setOf("SOCIAL", "MESSAGE", "SYSTEM", "SAFETY", "EDUCATION", "OTHER")
+                            val rawCategory = json.optString("category", "OTHER")
+                            val safeCategory = if (rawCategory in allowedCategories) rawCategory else "OTHER"
+                            val safeAppName = json.optString("appName", "Aplicação").trim().ifBlank { "Aplicação" }.take(60)
+                            val safePreview = json.optString("contentPreview", "Notificação partilhada").take(240)
+                            val safePackage = json.optString("packageName").trim().take(160).takeIf { it.isNotBlank() }
+                            val map = mapOf(
+                                "userId" to targetOwner,
+                                "childId" to eventChildId,
+                                "appName" to safeAppName,
+                                "packageName" to safePackage,
+                                "category" to safeCategory,
+                                "contentPreview" to safePreview,
+                                "sensitiveFiltered" to json.optBoolean("sensitiveFiltered", true),
+                                "direction" to safeDirection,
+                                "timestampMs" to json.optLong("timestampMs", System.currentTimeMillis()),
+                                "createdAt" to FieldValue.serverTimestamp()
+                            ).filterValues { it != null }
+                            db.collection("users").document(targetOwner)
+                                .collection("sharedNotifications")
+                                .document(event.dedupKey)
+                                .set(map)
+                                .await()
+                            NotificationDedupStore.markSent(applicationContext, targetOwner, eventChildId, event.dedupKey)
+                        }
+                        "CALL_LOG" -> {
+                            val allowedCallTypes = setOf("INCOMING", "OUTGOING", "MISSED", "REJECTED", "OTHER")
+                            val rawType = json.optString("callType", "OTHER")
+                            val safeType = if (rawType in allowedCallTypes) rawType else "OTHER"
+                            val safePhone = json.optString("phoneNumber", "Número privado").ifBlank { "Número privado" }.take(40)
+                            val safeContact = json.optString("contactName").trim().take(80).takeIf { it.isNotBlank() }
+                            val safeTs = json.optLong("timestampMs", 1L).coerceAtLeast(1L)
+                            val map = mapOf(
+                                "userId" to targetOwner,
+                                "childId" to eventChildId,
+                                "phoneNumber" to safePhone,
+                                "contactName" to safeContact,
+                                "callType" to safeType,
+                                "durationSeconds" to json.optInt("durationSeconds", 0).coerceIn(0, 86400),
+                                "timestampMs" to safeTs,
+                                "createdAt" to FieldValue.serverTimestamp()
+                            ).filterValues { it != null }
+                            db.collection("users").document(targetOwner)
+                                .collection("callLogs")
+                                .document(event.dedupKey)
+                                .set(map)
+                                .await()
+                            NotificationDedupStore.markSent(applicationContext, targetOwner, eventChildId, event.dedupKey)
+                        }
+                        "ALERT" -> {
+                            val map = mutableMapOf<String, Any?>(
+                                "userId" to targetOwner,
+                                "childId" to json.optString("childId", "default"),
+                                "childName" to json.optString("childName", "Dispositivo"),
+                                "alertType" to json.optString("alertType", "SOS"),
+                                "severity" to json.optString("severity", "CRITICAL"),
+                                "title" to json.optString("title", "Alerta Family Guard"),
+                                "message" to json.optString("message", "Alerta sincronizado offline."),
+                                "acknowledged" to false,
+                                "createdAtMs" to json.optLong("createdAtMs", System.currentTimeMillis()),
+                                "createdAt" to FieldValue.serverTimestamp()
+                            )
+                            if (json.has("batteryPercent")) map["batteryPercent"] = json.optInt("batteryPercent")
+                            if (json.has("latitude")) map["latitude"] = json.optDouble("latitude")
+                            if (json.has("longitude")) map["longitude"] = json.optDouble("longitude")
+                            db.collection("users").document(targetOwner)
+                                .collection("alerts")
+                                .document(event.dedupKey)
+                                .set(map.filterValues { it != null })
+                                .await()
+                        }
+                    }
+                    dao.markSynced(event.dedupKey)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: FirebaseFirestoreException) {
+                    when (e.code) {
+                        FirebaseFirestoreException.Code.ALREADY_EXISTS,
+                        FirebaseFirestoreException.Code.INVALID_ARGUMENT -> {
+                            Log.w(TAG, "Dropped non-retryable sync event ${event.dedupKey}: ${e.code}")
+                            if (event.eventType == "NOTIFICATION" || event.eventType == "CALL_LOG") {
+                                NotificationDedupStore.markSent(applicationContext, targetOwner, eventChildId, event.dedupKey)
+                            }
+                            dao.markSynced(event.dedupKey)
+                        }
+                        FirebaseFirestoreException.Code.PERMISSION_DENIED -> {
+                            // Because sharedNotifications and callLogs have `allow update: if false`,
+                            // re-writing an already-synced docId returns PERMISSION_DENIED. Allow one
+                            // retry in case auth token is refreshing, then drop this single item so
+                            // newer events can never be stalled behind a duplicate/stale entry.
+                            if (event.retryCount >= 1) {
+                                Log.w(TAG, "Dropped duplicate/denied sync event ${event.dedupKey} after retry")
+                                if (event.eventType == "NOTIFICATION" || event.eventType == "CALL_LOG") {
+                                    NotificationDedupStore.markSent(applicationContext, targetOwner, eventChildId, event.dedupKey)
+                                }
+                                dao.markSynced(event.dedupKey)
+                            } else {
+                                Log.w(TAG, "Deferred denied sync event ${event.dedupKey} for one retry")
+                                dao.incrementRetry(event.dedupKey)
+                                hadTransientFailure = true
+                            }
+                        }
+                        else -> {
+                            Log.w(TAG, "Deferred sync event ${event.dedupKey}: ${e.code} ${e.message}")
+                            dao.incrementRetry(event.dedupKey)
+                            hadTransientFailure = true
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Deferred sync event ${event.dedupKey}: ${e.message}")
+                    dao.incrementRetry(event.dedupKey)
+                    hadTransientFailure = true
+                }
             }
             dao.pruneSyncQueue()
             dao.pruneAuditLogs()
@@ -231,16 +306,18 @@ class SyncWorker(
                     Log.w(TAG, "Skipped child telemetry update: ${e.message}")
                 }
 
-                // Sync new call logs from child device when explicitly authorized
+                // Sync recent call logs from child device deduplicated by docId so failed or
+                // equal-timestamp calls are never skipped.
                 if (CallLogHelper.hasCallLogPermission(applicationContext)) {
-                    val newCalls = CallLogHelper.readRecentCallLogs(applicationContext, limit = 50)
-                        .filter { it.timestampMs > prefs.lastSyncedCallTimestampMs }
+                    val recentCalls = CallLogHelper.readRecentCallLogs(applicationContext, limit = 150)
                         .sortedBy { it.timestampMs }
                     var maxTs = prefs.lastSyncedCallTimestampMs
-                    for (entry in newCalls) {
+                    for (entry in recentCalls) {
+                        val docId = CallLogHelper.buildCallDocId(entry)
+                        if (NotificationDedupStore.contains(applicationContext, parentUid, childId, docId)) {
+                            continue
+                        }
                         val safeTs = entry.timestampMs.coerceAtLeast(1L)
-                        val phoneHash = (entry.phoneNumber.hashCode().toLong() and 0xffffffffL).toString(16)
-                        val docId = "call_${safeTs}_$phoneHash"
                         val map = mapOf(
                             "userId" to parentUid,
                             "childId" to childId,
@@ -257,10 +334,24 @@ class SyncWorker(
                                 .document(docId)
                                 .set(map)
                                 .await()
+                            NotificationDedupStore.markSent(applicationContext, parentUid, childId, docId)
                             if (safeTs > maxTs) maxTs = safeTs
                         } catch (e: CancellationException) {
                             throw e
+                        } catch (e: FirebaseFirestoreException) {
+                            if (e.code == FirebaseFirestoreException.Code.ALREADY_EXISTS ||
+                                e.code == FirebaseFirestoreException.Code.INVALID_ARGUMENT
+                            ) {
+                                NotificationDedupStore.markSent(applicationContext, parentUid, childId, docId)
+                            } else if (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                                Log.w(TAG, "Skipped duplicate/denied call log $docId")
+                                NotificationDedupStore.markSent(applicationContext, parentUid, childId, docId)
+                            } else {
+                                hadTransientFailure = true
+                                Log.w(TAG, "Deferred call log $docId: ${e.code}")
+                            }
                         } catch (e: Exception) {
+                            hadTransientFailure = true
                             Log.w(TAG, "Skipped call log $docId: ${e.message}")
                         }
                     }
@@ -302,8 +393,8 @@ class SyncWorker(
                 }
             }
 
-            Log.d(TAG, "Offline sync completed (${pending.size} events)")
-            Result.success()
+            Log.d(TAG, "Offline sync completed (${pending.size} events, retry=$hadTransientFailure)")
+            if (hadTransientFailure) Result.retry() else Result.success()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -316,14 +407,13 @@ class SyncWorker(
         fun schedulePeriodic(context: Context) {
             val constraints = Constraints.Builder()
                 .setRequiredNetworkType(NetworkType.CONNECTED)
-                .setRequiresBatteryNotLow(true)
                 .build()
             val request = PeriodicWorkRequestBuilder<SyncWorker>(15, TimeUnit.MINUTES)
                 .setConstraints(constraints)
                 .build()
             WorkManager.getInstance(context).enqueueUniquePeriodicWork(
                 UNIQUE_PERIODIC_WORK,
-                ExistingPeriodicWorkPolicy.KEEP,
+                ExistingPeriodicWorkPolicy.UPDATE,
                 request
             )
         }
@@ -337,7 +427,7 @@ class SyncWorker(
                 .build()
             WorkManager.getInstance(context).enqueueUniqueWork(
                 UNIQUE_IMMEDIATE_WORK,
-                ExistingWorkPolicy.REPLACE,
+                ExistingWorkPolicy.APPEND_OR_REPLACE,
                 request
             )
         }

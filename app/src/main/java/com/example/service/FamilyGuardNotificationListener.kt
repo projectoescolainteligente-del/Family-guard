@@ -1,21 +1,30 @@
 package com.example.service
 
 import android.app.Notification
+import android.content.ComponentName
+import android.database.ContentObserver
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.provider.CallLog
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
 import com.example.data.local.AppPreferences
 import com.example.data.local.FamilyGuardDatabase
+import com.example.data.local.NotificationDedupStore
 import com.example.data.local.PendingSyncEntity
 import com.example.data.model.MessageDirection
 import com.example.data.model.NotificationCategory
 import com.example.security.SensitiveDataFilter
+import com.example.util.CallLogHelper
 import com.example.worker.SyncWorker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -33,6 +42,8 @@ private const val MAX_ONGOING_SIGNATURES = 300
 class FamilyGuardNotificationListener : NotificationListenerService() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var callLogObserver: ContentObserver? = null
+    private var callSyncJob: Job? = null
 
     // Bounded in-memory cache of last seen content for ongoing notifications (e.g., active calls,
     // downloads, timers) so new or changed states are captured while identical repeated ticks do not
@@ -72,6 +83,8 @@ class FamilyGuardNotificationListener : NotificationListenerService() {
 
     override fun onListenerConnected() {
         super.onListenerConnected()
+        registerCallLogObserverIfPermitted()
+        scheduleRealTimeCallSync(delayMs = 300L)
         try {
             activeNotifications?.forEach { sbn ->
                 processNotification(sbn)
@@ -81,9 +94,23 @@ class FamilyGuardNotificationListener : NotificationListenerService() {
         }
     }
 
+    override fun onListenerDisconnected() {
+        super.onListenerDisconnected()
+        try {
+            requestRebind(ComponentName(this, FamilyGuardNotificationListener::class.java))
+        } catch (e: Exception) {
+            Log.w(TAG, "Skipped listener rebind: ${e.message}")
+        }
+    }
+
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         super.onNotificationPosted(sbn)
         processNotification(sbn)
+        val rawCategory = sbn?.notification?.category
+        if (rawCategory == Notification.CATEGORY_CALL || rawCategory == "missed_call") {
+            registerCallLogObserverIfPermitted()
+            scheduleRealTimeCallSync(delayMs = 1500L)
+        }
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
@@ -93,6 +120,73 @@ class FamilyGuardNotificationListener : NotificationListenerService() {
         val key = notificationKey(sbn, pkg)
         synchronized(ongoingSignatures) {
             ongoingSignatures.remove(key)
+        }
+    }
+
+    private fun registerCallLogObserverIfPermitted() {
+        if (callLogObserver != null) return
+        if (!CallLogHelper.hasCallLogPermission(applicationContext)) return
+        try {
+            val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+                override fun onChange(selfChange: Boolean) {
+                    super.onChange(selfChange)
+                    scheduleRealTimeCallSync(delayMs = 1200L)
+                }
+            }
+            contentResolver.registerContentObserver(CallLog.Calls.CONTENT_URI, true, observer)
+            callLogObserver = observer
+        } catch (e: Exception) {
+            Log.w(TAG, "Skipped CallLog observer registration: ${e.message}")
+        }
+    }
+
+    private fun scheduleRealTimeCallSync(delayMs: Long) {
+        callSyncJob?.cancel()
+        callSyncJob = scope.launch {
+            delay(delayMs)
+            try {
+                if (!CallLogHelper.hasCallLogPermission(applicationContext)) return@launch
+                val prefs = AppPreferences(applicationContext).prefsFlow.first()
+                if (prefs.selectedRole != com.example.data.model.UserRole.CHILD.name) return@launch
+                val parentUid = prefs.pairedParentUid ?: return@launch
+                val childId = prefs.pairedChildId ?: return@launch
+                val entries = CallLogHelper.readRecentCallLogs(applicationContext, limit = 150)
+                if (entries.isEmpty()) return@launch
+                val dao = FamilyGuardDatabase.getInstance(applicationContext).familyGuardDao()
+                var enqueued = 0
+                for (entry in entries.sortedBy { it.timestampMs }) {
+                    val docId = CallLogHelper.buildCallDocId(entry)
+                    if (NotificationDedupStore.contains(applicationContext, parentUid, childId, docId)) {
+                        continue
+                    }
+                    val safeTs = entry.timestampMs.coerceAtLeast(1L)
+                    val payload = JSONObject().apply {
+                        put("childId", childId)
+                        put("phoneNumber", entry.phoneNumber.take(40))
+                        entry.contactName?.takeIf { it.isNotBlank() }?.let {
+                            put("contactName", it.take(80))
+                        }
+                        put("callType", entry.callType.name)
+                        put("durationSeconds", entry.durationSeconds.coerceIn(0, 86400))
+                        put("timestampMs", safeTs)
+                    }
+                    dao.enqueueSyncEvent(
+                        PendingSyncEntity(
+                            dedupKey = docId,
+                            eventType = "CALL_LOG",
+                            payloadJson = payload.toString(),
+                            targetOwnerUid = parentUid,
+                            createdAtMs = System.currentTimeMillis()
+                        )
+                    )
+                    enqueued++
+                }
+                if (enqueued > 0) {
+                    SyncWorker.enqueueImmediate(applicationContext)
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Skipped real-time call log queueing: ${e.message}")
+            }
         }
     }
 
@@ -117,6 +211,7 @@ class FamilyGuardNotificationListener : NotificationListenerService() {
         val extras = notification.extras
         val title = extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty().trim()
             .ifBlank { extras?.getCharSequence(Notification.EXTRA_TITLE_BIG)?.toString().orEmpty().trim() }
+            .ifBlank { extras?.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString().orEmpty().trim() }
         val bigText = extras?.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty().trim()
         val text = extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty().trim()
         val textLines = extras?.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
@@ -162,7 +257,7 @@ class FamilyGuardNotificationListener : NotificationListenerService() {
             }.orEmpty()
             val partnerName = convTitle.ifBlank { lastPartnerName.ifBlank { safeTitlePartner } }
 
-            for (msg in messagingStyle.messages.takeLast(5)) {
+            for (msg in messagingStyle.messages.takeLast(15)) {
                 val rawMsgText = msg.text?.toString()?.trim().orEmpty()
                 val msgBody = rawMsgText.ifBlank {
                     if (!msg.dataMimeType.isNullOrBlank()) "[Mídia/Ficheiro]" else ""
@@ -220,24 +315,33 @@ class FamilyGuardNotificationListener : NotificationListenerService() {
             )
         }
 
-        // For ongoing notifications, skip re-writes only when the visible content is unchanged.
-        if (sbn.isOngoing) {
-            val key = notificationKey(sbn, pkg)
-            val signature = entries.joinToString("||") { "${it.direction.name}|${it.rawCombined}" }
-            synchronized(ongoingSignatures) {
-                if (ongoingSignatures[key] == signature) return
-                ongoingSignatures[key] = signature
-            }
-        }
+        // Ongoing signature is checked & recorded only once a valid pairing is confirmed so
+        // notifications posted before pairing are not permanently suppressed afterwards.
+        val ongoingKey = if (sbn.isOngoing) notificationKey(sbn, pkg) else null
+        val ongoingSig = if (sbn.isOngoing) {
+            entries.joinToString("||") { "${it.direction.name}|${it.rawCombined}" }
+        } else null
 
         scope.launch {
             try {
                 val prefs = AppPreferences(applicationContext).prefsFlow.first()
                 val parentUid = prefs.pairedParentUid ?: return@launch
                 val childId = prefs.pairedChildId ?: return@launch
+
+                if (ongoingKey != null && ongoingSig != null) {
+                    synchronized(ongoingSignatures) {
+                        if (ongoingSignatures[ongoingKey] == ongoingSig) return@launch
+                        ongoingSignatures[ongoingKey] = ongoingSig
+                    }
+                }
+
                 val dao = FamilyGuardDatabase.getInstance(applicationContext).familyGuardDao()
 
+                var enqueuedCount = 0
                 for (entry in entries) {
+                    if (NotificationDedupStore.contains(applicationContext, parentUid, childId, entry.dedupKey)) {
+                        continue
+                    }
                     val filtered = SensitiveDataFilter.sanitizeNotification(entry.rawCombined, includePreview = true)
                     val payload = JSONObject().apply {
                         put("childId", childId)
@@ -259,8 +363,11 @@ class FamilyGuardNotificationListener : NotificationListenerService() {
                             createdAtMs = System.currentTimeMillis()
                         )
                     )
+                    enqueuedCount++
                 }
-                SyncWorker.enqueueImmediate(applicationContext)
+                if (enqueuedCount > 0) {
+                    SyncWorker.enqueueImmediate(applicationContext)
+                }
             } catch (e: Exception) {
                 Log.w(TAG, "Skipped notification queueing: ${e.message}")
             }
@@ -317,6 +424,14 @@ class FamilyGuardNotificationListener : NotificationListenerService() {
     }
 
     override fun onDestroy() {
+        callSyncJob?.cancel()
+        callLogObserver?.let {
+            try {
+                contentResolver.unregisterContentObserver(it)
+            } catch (_: Exception) {
+            }
+        }
+        callLogObserver = null
         scope.cancel()
         super.onDestroy()
     }

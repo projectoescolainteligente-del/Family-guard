@@ -99,6 +99,7 @@ import com.example.util.CallLogHelper
 import com.example.util.DeviceInfoHelper
 import com.example.util.LocationHelper
 import com.example.util.UsageStatsHelper
+import com.example.worker.SyncWorker
 
 @Composable
 fun ChildModeScreen(
@@ -518,6 +519,9 @@ private fun ChildUnlockedPanelScreen(
                 hasNotifAccess = DeviceInfoHelper.isNotificationListenerEnabled(context)
                 hasUsageStats = UsageStatsHelper.hasUsageStatsPermission(context)
                 hasCallLog = CallLogHelper.hasCallLogPermission(context)
+                if (!prefs.pairedParentUid.isNullOrBlank() && (hasCallLog || hasNotifAccess)) {
+                    SyncWorker.enqueueImmediate(context)
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
