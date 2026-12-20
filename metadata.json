@@ -1,0 +1,6 @@
+{
+  "name": "Family Guard",
+  "description": "Aplicativo Android nativo de controlo parental transparente com emparelhamento de dispositivos, acompanhamento de atividade digital, zonas seguras, alertas, botão SOS e assistente parental inteligente.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

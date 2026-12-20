@@ -1,0 +1,23 @@
+<resources>
+    <string name="app_name">Family Guard</string>
+    <string name="brand_title">FAMILY GUARD</string>
+    <string name="brand_subtitle">Segurança digital transparente para toda a família</string>
+    <string name="role_parent">Sou pai ou encarregado</string>
+    <string name="role_parent_desc">Acompanhar segurança, limites, zonas seguras e relatórios</string>
+    <string name="role_child">Sou filho</string>
+    <string name="role_child_desc">Ver regras, horários, dados partilhados e botão SOS</string>
+    <string name="sign_in_google">Continuar com Google</string>
+    <string name="sign_out">Terminar sessão</string>
+    <string name="offline_banner">Modo offline activo — os dados serão sincronizados automaticamente.</string>
+    <string name="transparency_notice">O Family Guard nunca oculta a aplicação nem recolhe palavras-passe ou dados bancários.</string>
+    <string name="sos_button">PEDIDO SOS</string>
+    <string name="nav_home">Início</string>
+    <string name="nav_notifications">Notificações</string>
+    <string name="nav_location">Localização</string>
+    <string name="nav_apps">Aplicações</string>
+    <string name="nav_screen_time">Tempo de ecrã</string>
+    <string name="nav_alerts">Alertas</string>
+    <string name="nav_reports">Relatórios</string>
+    <string name="nav_family">Família</string>
+    <string name="nav_settings">Definições</string>
+</resources>
