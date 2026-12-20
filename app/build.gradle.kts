@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.familyguard.kxqzmr"
     minSdk = 24
     targetSdk = 37
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = System.getenv("FAMILY_GUARD_VERSION_CODE")?.toInt() ?: 1
+    versionName = System.getenv("FAMILY_GUARD_VERSION_NAME") ?: "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
