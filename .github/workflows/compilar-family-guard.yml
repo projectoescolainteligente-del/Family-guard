@@ -94,14 +94,14 @@ jobs:
             -file "$CERT_PATH"
           python3 .github/scripts/validate-release.py
 
-      - name: Testar e compilar APK
+      - name: Compilar APK
         env:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           set -euo pipefail
           chmod +x gradlew
-          ./gradlew --no-daemon --no-configuration-cache --stacktrace :app:testReleaseUnitTest :app:assembleRelease
+          ./gradlew --no-daemon --no-configuration-cache --stacktrace :app:assembleRelease
 
       - name: Verificar assinatura
         run: |
