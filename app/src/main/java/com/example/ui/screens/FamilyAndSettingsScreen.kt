@@ -115,7 +115,7 @@ fun FamilyAndSettingsScreen(
     onStartBillingCheckout: ((BillingPaymentMethod, String) -> Unit)? = null,
     onRefreshBillingStatus: (() -> Unit)? = null,
     onClearPendingBillingAttempt: (() -> Unit)? = null,
-    onAddChild: (String, Int?, String, Int, String, String) -> Unit,
+    onAddChild: (String, Int?, String, Int, String, String, String) -> Unit,
     isTrialRestricted: Boolean = false,
     onTrialLimitReached: () -> Unit = {},
     onBlockedByUnpaired: (ChildProfile) -> Unit = {},
@@ -666,8 +666,8 @@ fun FamilyAndSettingsScreen(
     if (showAddChild) {
         AddChildDialog(
             onDismiss = { showAddChild = false },
-            onSave = { name, age, model, limit, study, bedtime ->
-                onAddChild(name, age, model, limit, study, bedtime)
+            onSave = { name, age, model, limit, study, bedtime, childPassword ->
+                onAddChild(name, age, model, limit, study, bedtime, childPassword)
                 showAddChild = false
             }
         )

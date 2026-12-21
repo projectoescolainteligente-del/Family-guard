@@ -861,13 +861,18 @@ class FamilyGuardRepository(
         deviceModel: String,
         dailyLimitMinutes: Int,
         studySchedule: String,
-        bedtimeSchedule: String
+        bedtimeSchedule: String,
+        parentUnlockHash: String? = null
     ): Result<String> {
         var path = "users/children"
         return try {
             val uid = requireFamilyOwnerId()
             val safeName = name.trim().take(60)
             require(safeName.isNotBlank()) { "Indique o nome do filho." }
+            val safeHash = parentUnlockHash?.takeIf { it.isNotBlank() }
+            if (safeHash != null) {
+                require(safeHash.length <= 160) { "Senha inválida." }
+            }
             val battery = DeviceInfoHelper.getBatterySnapshot(context)
             val safeModel = deviceModel.trim().ifBlank { DeviceInfoHelper.getDeviceModel() }.take(80)
             val safeLimit = if (dailyLimitMinutes <= 0) 0 else dailyLimitMinutes.coerceIn(15, 1440)
@@ -889,6 +894,7 @@ class FamilyGuardRepository(
                 "sharingNotifications" to true,
                 "sharingLocation" to true,
                 "sharingAppUsage" to true,
+                "parentUnlockHash" to safeHash,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             ).filterValues { it != null }

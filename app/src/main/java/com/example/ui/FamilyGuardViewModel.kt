@@ -39,6 +39,7 @@ import com.example.data.remote.BillingApiResult
 import com.example.data.remote.BillingServerStatus
 import com.example.data.repository.FamilyGuardRepository
 import com.example.data.repository.ParentalAiRepository
+import com.example.security.ChildLockHelper
 import com.example.util.CallLogHelper
 import com.example.util.DeviceInfoHelper
 import com.example.util.LocationHelper
@@ -667,6 +668,7 @@ class FamilyGuardViewModel(
         dailyLimitMinutes: Int,
         studySchedule: String,
         bedtimeSchedule: String,
+        childPassword: String = "",
         onBlockedByTrial: (() -> Unit)? = null,
         onBlockedByUnpaired: ((ChildProfile) -> Unit)? = null,
         onCreated: ((ChildProfile) -> Unit)? = null
@@ -692,6 +694,11 @@ class FamilyGuardViewModel(
             showMessage("Introduza o nome do filho.", isError = true)
             return
         }
+        if (!ChildLockHelper.isValidPassword(childPassword)) {
+            showMessage("Defina uma senha entre 4 e 24 caracteres para o painel do filho.", isError = true)
+            return
+        }
+        val unlockHash = ChildLockHelper.hashPassword(childPassword)
         viewModelScope.launch {
             _isBusy.value = true
             val result = repository.addChild(
@@ -700,12 +707,13 @@ class FamilyGuardViewModel(
                 deviceModel = deviceModel,
                 dailyLimitMinutes = dailyLimitMinutes,
                 studySchedule = studySchedule,
-                bedtimeSchedule = bedtimeSchedule
+                bedtimeSchedule = bedtimeSchedule,
+                parentUnlockHash = unlockHash
             )
             _isBusy.value = false
             result.onSuccess { newId ->
                 _selectedChildId.value = newId
-                showMessage("Perfil de $name criado. Emparelhe o dispositivo agora.")
+                showMessage("Perfil de $name criado com senha. Emparelhe o dispositivo e active as notificações.")
                 onCreated?.invoke(
                     ChildProfile(
                         id = newId,
@@ -715,7 +723,8 @@ class FamilyGuardViewModel(
                         deviceModel = deviceModel.trim().ifBlank { "Telemóvel Android" },
                         dailyLimitMinutes = dailyLimitMinutes,
                         studySchedule = studySchedule,
-                        bedtimeSchedule = bedtimeSchedule
+                        bedtimeSchedule = bedtimeSchedule,
+                        parentUnlockHash = unlockHash
                     )
                 )
             }.onFailure { err ->

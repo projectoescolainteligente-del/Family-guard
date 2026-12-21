@@ -89,7 +89,7 @@ fun ParentDashboardScreen(
     notifications: List<SharedNotification>,
     alerts: List<AlertEvent>,
     onSelectChild: (String) -> Unit,
-    onAddChild: (String, Int?, String, Int, String, String) -> Unit,
+    onAddChild: (String, Int?, String, Int, String, String, String) -> Unit,
     onOpenPairing: (ChildProfile) -> Unit,
     onSyncNow: () -> Unit,
     onOpenAlerts: () -> Unit,
@@ -616,8 +616,8 @@ fun ParentDashboardScreen(
     if (showAddDialog) {
         AddChildDialog(
             onDismiss = { showAddDialog = false },
-            onSave = { name, age, model, limit, study, bedtime ->
-                onAddChild(name, age, model, limit, study, bedtime)
+            onSave = { name, age, model, limit, study, bedtime, childPassword ->
+                onAddChild(name, age, model, limit, study, bedtime, childPassword)
                 showAddDialog = false
             }
         )

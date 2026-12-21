@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Refresh
@@ -49,6 +50,8 @@ import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -82,6 +85,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -90,6 +95,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.model.ChildProfile
 import com.example.data.model.PairingCode
+import com.example.security.ChildLockHelper
 import com.example.ui.components.LoadingState
 import com.example.ui.components.PrimaryButton
 import com.example.ui.components.StatusBadge
@@ -122,10 +128,13 @@ internal fun extractPairingCode(raw: String): String {
 @Composable
 fun AddChildDialog(
     onDismiss: () -> Unit,
-    onSave: (String, Int?, String, Int, String, String) -> Unit
+    onSave: (String, Int?, String, Int, String, String, String) -> Unit
 ) {
     var name by remember { mutableStateOf("") }
     var ageText by remember { mutableStateOf("") }
+    var childPassword by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
     var limitMinutes by remember { mutableIntStateOf(180) }
     var limitEnabled by remember { mutableStateOf(true) }
     var deviceModel by remember { mutableStateOf("Telemóvel Android") }
@@ -134,6 +143,14 @@ fun AddChildDialog(
     var showAdvanced by remember { mutableStateOf(false) }
 
     val initials = name.trim().take(2).uppercase().ifBlank { "FG" }
+    val validPassword = ChildLockHelper.isValidPassword(childPassword)
+    val passwordsMatch = childPassword.trim() == confirmPassword.trim()
+    val passwordError = when {
+        childPassword.isNotEmpty() && !validPassword -> "A senha deve ter entre 4 e 24 caracteres."
+        confirmPassword.isNotEmpty() && !passwordsMatch -> "As senhas não coincidem."
+        else -> null
+    }
+    val canSave = name.isNotBlank() && validPassword && passwordsMatch
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -196,7 +213,7 @@ fun AddChildDialog(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Depois poderá emparelhar por QR ou código.",
+                                text = "Defina nome, idade e a senha antes de gerar o QR.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -233,6 +250,115 @@ fun AddChildDialog(
                         singleLine = true,
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier.weight(0.3f)
+                    )
+                }
+
+                // Required child panel password + essential notifications notice
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Lock,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp).padding(top = 1.dp)
+                            )
+                            Text(
+                                text = "Esta senha será usada no painel do filho para aceder ao Modo Filho ou desbloquear o ecrã.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.NotificationsActive,
+                                contentDescription = null,
+                                tint = WarningAmber,
+                                modifier = Modifier.size(18.dp).padding(top = 1.dp)
+                            )
+                            Text(
+                                text = "Essencial: no telemóvel do filho, active o acesso às notificações para acompanhar tudo em tempo real.",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = childPassword,
+                    onValueChange = { childPassword = it.take(24) },
+                    label = { Text("Senha do painel do filho (4 a 24 caracteres)") },
+                    singleLine = true,
+                    isError = childPassword.isNotEmpty() && !validPassword,
+                    shape = RoundedCornerShape(16.dp),
+                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    },
+                    trailingIcon = {
+                        IconButton(
+                            onClick = { showPassword = !showPassword },
+                            modifier = Modifier.testTag("add_child_password_visibility_toggle")
+                        ) {
+                            Icon(
+                                imageVector = if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = if (showPassword) "Ocultar senha" else "Mostrar senha"
+                            )
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("add_child_password_input")
+                )
+
+                OutlinedTextField(
+                    value = confirmPassword,
+                    onValueChange = { confirmPassword = it.take(24) },
+                    label = { Text("Confirmar senha do filho") },
+                    singleLine = true,
+                    isError = confirmPassword.isNotEmpty() && !passwordsMatch,
+                    shape = RoundedCornerShape(16.dp),
+                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("add_child_confirm_password_input")
+                )
+
+                if (passwordError != null) {
+                    Text(
+                        text = passwordError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AlertRed,
+                        modifier = Modifier.testTag("add_child_password_error")
                     )
                 }
 
@@ -316,9 +442,9 @@ fun AddChildDialog(
 
                 Spacer(Modifier.height(2.dp))
                 PrimaryButton(
-                    text = "Guardar e emparelhar",
+                    text = "Guardar e gerar QR",
                     icon = Icons.Rounded.QrCode2,
-                    enabled = name.isNotBlank(),
+                    enabled = canSave,
                     onClick = {
                         val parsedAge = ageText.toIntOrNull()?.takeIf { it in 1..25 }
                         val safeModel = deviceModel.trim().ifBlank { "Telemóvel Android" }
@@ -328,7 +454,8 @@ fun AddChildDialog(
                             safeModel,
                             if (limitEnabled) limitMinutes else 0,
                             study.trim(),
-                            bedtime.trim()
+                            bedtime.trim(),
+                            childPassword.trim()
                         )
                     },
                     modifier = Modifier.testTag("save_child_button")
@@ -599,11 +726,11 @@ fun ParentPairingDialog(
                             )
                             PairingStepRow("1", "Abra o Family Guard no telemóvel de ${child.name}.")
                             PairingStepRow("2", "Escolha \"Modo Filho\" e toque em introduzir código.")
-                            PairingStepRow("3", "Introduza ${pairingCode.id} — a ligação activa automaticamente.")
+                            PairingStepRow("3", "Introduza ${pairingCode.id} e active o acesso às notificações (essencial).")
                         }
                     }
 
-                    // Password safety reminder
+                    // Password & notifications safety reminder
                     Surface(
                         color = SafeEmerald.copy(alpha = 0.1f),
                         shape = RoundedCornerShape(12.dp),
@@ -617,9 +744,9 @@ fun ParentPairingDialog(
                             Icon(Icons.Rounded.Shield, contentDescription = null, tint = SafeEmerald, modifier = Modifier.size(18.dp))
                             Text(
                                 text = if (child.parentUnlockHash.isNullOrBlank()) {
-                                    "Dica: defina uma senha parental em Família → Definir senha."
+                                    "Dica: defina uma senha parental em Família → Definir senha e active as notificações no telemóvel do filho (essencial)."
                                 } else {
-                                    "O painel do filho ficará protegido pela senha que definiu."
+                                    "O painel do filho ficará protegido pela senha que definiu. Active o acesso às notificações no telemóvel do filho — é essencial."
                                 },
                                 style = MaterialTheme.typography.bodySmall
                             )

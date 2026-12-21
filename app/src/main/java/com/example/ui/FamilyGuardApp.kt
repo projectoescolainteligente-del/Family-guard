@@ -890,7 +890,7 @@ private fun AuthenticatedShell(
                                     notifications = notifications,
                                     alerts = alerts,
                                     onSelectChild = { viewModel.selectChild(it) },
-                                    onAddChild = { n, a, m, l, s, b ->
+                                    onAddChild = { n, a, m, l, s, b, pwd ->
                                         viewModel.addChild(
                                             name = n,
                                             age = a,
@@ -898,6 +898,7 @@ private fun AuthenticatedShell(
                                             dailyLimitMinutes = l,
                                             studySchedule = s,
                                             bedtimeSchedule = b,
+                                            childPassword = pwd,
                                             onBlockedByTrial = {
                                                 showTrialLimitDialog = true
                                             },
@@ -1025,7 +1026,7 @@ private fun AuthenticatedShell(
                                     auditLogs = auditLogs,
                                     darkThemeEnabled = prefs.darkThemeEnabled,
                                     biometricLockEnabled = prefs.biometricLockEnabled,
-                                    onAddChild = { n, a, m, l, s, b ->
+                                    onAddChild = { n, a, m, l, s, b, pwd ->
                                         viewModel.addChild(
                                             name = n,
                                             age = a,
@@ -1033,6 +1034,7 @@ private fun AuthenticatedShell(
                                             dailyLimitMinutes = l,
                                             studySchedule = s,
                                             bedtimeSchedule = b,
+                                            childPassword = pwd,
                                             onBlockedByTrial = {
                                                 showTrialLimitDialog = true
                                             },
@@ -1104,7 +1106,7 @@ private fun AuthenticatedShell(
                                     onClearPendingBillingAttempt = {
                                         viewModel.clearPendingBillingAttempt()
                                     },
-                                    onAddChild = { n, a, m, l, s, b ->
+                                    onAddChild = { n, a, m, l, s, b, pwd ->
                                         viewModel.addChild(
                                             name = n,
                                             age = a,
@@ -1112,6 +1114,7 @@ private fun AuthenticatedShell(
                                             dailyLimitMinutes = l,
                                             studySchedule = s,
                                             bedtimeSchedule = b,
+                                            childPassword = pwd,
                                             onBlockedByTrial = {
                                                 showTrialLimitDialog = true
                                             },
