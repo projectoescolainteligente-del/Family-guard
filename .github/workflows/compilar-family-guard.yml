@@ -25,7 +25,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
-      ANDROID_PLATFORM: android-37
+      ANDROID_PLATFORM: android-37.0
       BUILD_TOOLS: '36.0.0'
       APPLICATION_ID: com.aistudio.familyguard.kxqzmr
 
