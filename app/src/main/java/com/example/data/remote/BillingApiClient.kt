@@ -31,7 +31,7 @@ const val BILLING_CHECKOUT_ENABLED = true
 sealed interface BillingApiResult<out T> {
     data class Success<T>(val data: T) : BillingApiResult<T>
     data class Disabled(val message: String) : BillingApiResult<Nothing>
-    data class HttpError(val code: Int, val message: String) : BillingApiResult<Nothing>
+    data class HttpError(val code: Int, val message: String, val rawCode: String = "") : BillingApiResult<Nothing>
     data class NetworkError(val message: String) : BillingApiResult<Nothing>
     data class AuthError(val message: String) : BillingApiResult<Nothing>
 }
@@ -333,7 +333,7 @@ class BillingApiClient(
                 } catch (_: Exception) {
                     ""
                 }
-                BillingApiResult.HttpError(code, mapWorkerErrorMessage(code, rawServerError))
+                BillingApiResult.HttpError(code, mapWorkerErrorMessage(code, rawServerError), rawServerError.trim().lowercase())
             }
         } catch (e: CancellationException) {
             throw e
@@ -384,9 +384,27 @@ class BillingApiClient(
                 "Limite de pedidos atingido (máx. 6 por minuto). Aguarde alguns segundos."
             "invalid_phone_for_provider" ->
                 "O número introduzido não corresponde ao método escolhido (M-Pesa: 84/85, e-Mola: 86/87, mKesh: 82/83)."
-            "invalid_request" ->
-                "Pedido de pagamento inválido. Verifique o método e o número."
-            else -> defaultHttpMessage(code)
+            "invalid_request", "pay_request_rejected" ->
+                "O PAY recusou temporariamente o pedido. Aguarde 1–2 minutos, confirme o saldo/número e tente novamente."
+            "invalid_checkout_request", "invalid_provider_or_phone" ->
+                "Dados de pagamento inválidos. Confirme o método e o número (82–87)."
+            "pay_auth_failed" ->
+                "Falha de autenticação com o PAY. Contacte o suporte."
+            "pay_query_failed", "payment_verification_failed", "payment_reference_missing", "unknown_pay_state" ->
+                "Não foi possível confirmar o estado no PAY agora. Tente actualizar dentro de instantes."
+            "auth_lookup_failed" ->
+                "Não foi possível validar a sua sessão Google. Tente novamente."
+            "firestore_access_failed", "write_conflict", "atomic_commit_retry" ->
+                "Serviço temporariamente ocupado. Aguarde alguns segundos e tente novamente."
+            "billing_not_configured", "rate_limit_not_configured" ->
+                "Serviço de facturação em manutenção temporária."
+            "order_history_review_required", "refund_manual_review" ->
+                "A sua conta precisa de revisão de histórico pelo suporte."
+            else -> if (rawError.trim().lowercase().startsWith("billing_auth_")) {
+                "Serviço de facturação temporariamente indisponível. Contacte o suporte."
+            } else {
+                defaultHttpMessage(code)
+            }
         }
     }
 
@@ -396,7 +414,7 @@ class BillingApiClient(
         404 -> "Registo ou endpoint de facturação não encontrado."
         409 -> "Pedido em conflito ou já processado."
         429 -> "Limite de pedidos atingido (máx. 6 por minuto). Aguarde alguns segundos."
-        503 -> "Pagamentos reais temporariamente desactivados no servidor."
+        503 -> "Serviço de facturação temporariamente indisponível. Tente novamente dentro de instantes."
         else -> "Erro do servidor de facturação (HTTP $code)."
     }
 
