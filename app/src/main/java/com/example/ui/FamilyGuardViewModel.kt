@@ -569,25 +569,32 @@ class FamilyGuardViewModel(
                 is BillingApiResult.Success -> {
                     val statusEnum = BillingOrderStatus.fromRaw(result.data.status)
                     val orderId = result.data.orderId
+                    val shortRef = orderId.removePrefix("ord_").take(8).uppercase()
                     if (orderId.isBlank()) {
                         showMessage("Pedido enviado. Aguarde a confirmação do pagamento no telemóvel.")
                     } else if (statusEnum == BillingOrderStatus.PENDING) {
                         preferences.setPendingBillingOrderId(orderId)
                         showMessage(
-                            "Pedido $orderId enviado. Confirme no ${provider.labelPt} — a subscrição activa após confirmação pelo PAY."
+                            "Pedido #$shortRef enviado. Confirme o PIN no ${provider.labelPt} para activar os 30 dias."
                         )
                     } else if (statusEnum == BillingOrderStatus.PAID) {
                         preferences.clearPendingBillingAttempt()
-                        showMessage("Pagamento confirmado pelo PAY (pedido $orderId). A subscrição será actualizada.")
+                        showMessage("Pagamento confirmado (#$shortRef). A sua subscrição de 30 dias está activa!")
                     } else {
                         preferences.clearPendingBillingAttempt()
-                        showMessage("Pedido $orderId terminado com estado: ${statusEnum.labelPt}.", isError = true)
+                        showMessage("Pedido #$shortRef terminado: ${statusEnum.labelPt}. Pode tentar novamente.", isError = true)
                     }
                 }
                 is BillingApiResult.AuthError -> showMessage(result.message, isError = true)
                 is BillingApiResult.HttpError -> {
-                    if (result.code == 503) {
+                    if (result.code == 503 && result.rawCode == "live_payments_disabled") {
                         _billingServerStatus.value = serverStatus.copy(livePaymentsEnabled = false)
+                    }
+                    if (result.code == 400) {
+                        preferences.clearPendingBillingAttempt()
+                    }
+                    if (result.code == 409) {
+                        billingApiClient.getSubscription()
                     }
                     showMessage(result.message, isError = true)
                 }
@@ -605,14 +612,20 @@ class FamilyGuardViewModel(
                 when (val orderRes = billingApiClient.getOrder(pendingOrderId)) {
                     is BillingApiResult.Success -> {
                         val st = BillingOrderStatus.fromRaw(orderRes.data.status)
+                        val shortRef = orderRes.data.orderId.removePrefix("ord_").take(8).uppercase()
                         if (st != BillingOrderStatus.PENDING) {
                             preferences.clearPendingBillingAttempt()
                         }
-                        showMessage("Pedido ${orderRes.data.orderId}: ${st.labelPt}.")
+                        showMessage("Pedido #$shortRef: ${st.labelPt}.")
                     }
                     is BillingApiResult.Disabled -> showMessage(orderRes.message)
                     is BillingApiResult.AuthError -> showMessage(orderRes.message, isError = true)
-                    is BillingApiResult.HttpError -> showMessage(orderRes.message, isError = true)
+                    is BillingApiResult.HttpError -> {
+                        if (orderRes.code == 404) {
+                            preferences.clearPendingBillingAttempt()
+                        }
+                        showMessage(orderRes.message, isError = true)
+                    }
                     is BillingApiResult.NetworkError -> showMessage(orderRes.message, isError = true)
                 }
             } else {
