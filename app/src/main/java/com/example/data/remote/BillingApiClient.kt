@@ -16,6 +16,7 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.URLEncoder
 
@@ -99,7 +100,7 @@ data class BillingServerStatus(
  * - Contains NO payment gateway credentials, Merchant ID, or technical service UID.
  * - Authenticates every request with the signed-in Google user's Firebase ID Token.
  * - Enforces HTTPS and disables redirects so bearer tokens are never forwarded.
- * - Gates real payment initiation behind [BILLING_CHECKOUT_ENABLED] (currently false).
+ * - Gates real payment initiation behind [BILLING_CHECKOUT_ENABLED].
  */
 class BillingApiClient(
     private val baseUrl: String = BILLING_WORKER_BASE_URL,
@@ -130,8 +131,8 @@ class BillingApiClient(
         try {
             conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 8_000
-                readTimeout = 10_000
+                connectTimeout = 10_000
+                readTimeout = 15_000
                 useCaches = false
                 instanceFollowRedirects = false
                 setRequestProperty("Accept", "application/json")
@@ -297,8 +298,8 @@ class BillingApiClient(
         try {
             conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = method
-                connectTimeout = 10_000
-                readTimeout = 15_000
+                connectTimeout = 15_000
+                readTimeout = 45_000
                 useCaches = false
                 instanceFollowRedirects = false
                 setRequestProperty("Accept", "application/json")
@@ -336,6 +337,10 @@ class BillingApiClient(
             }
         } catch (e: CancellationException) {
             throw e
+        } catch (_: SocketTimeoutException) {
+            BillingApiResult.NetworkError(
+                "O servidor está a demorar a responder. Aguarde alguns segundos e toque em 'Actualizar estado da subscrição'."
+            )
         } catch (e: Exception) {
             BillingApiResult.NetworkError(
                 "Sem ligação ao servidor de facturação neste momento."
@@ -364,7 +369,21 @@ class BillingApiClient(
             "guardian_required", "not_eligible", "forbidden" ->
                 "Apenas encarregados elegíveis podem iniciar pagamentos."
             "idempotency_conflict" ->
-                "Esta tentativa de pagamento já foi submetida. Actualize o estado."
+                "Esta tentativa de pagamento já foi submetida. Toque em 'Actualizar estado da subscrição'."
+            "pending_checkout_exists" ->
+                "Já existe um pagamento pendente na sua conta. Conclua ou cancele no telemóvel e toque em 'Actualizar estado da subscrição'."
+            "unresolved_order_review", "legacy_order_review_required" ->
+                "Existe uma tentativa anterior em revisão. Toque em 'Actualizar estado da subscrição' ou contacte o suporte."
+            "pay_checkout_unresolved_retry_same_key" ->
+                "A confirmação com o PAY está pendente. Toque em 'Actualizar estado da subscrição' antes de tentar novamente."
+            "pay_merchant_not_active" ->
+                "A conta comercial no PAY ainda não está activa para cobranças."
+            "pay_idempotency_conflict" ->
+                "Esta tentativa de pagamento já foi enviada. Toque em 'Actualizar estado da subscrição'."
+            "try_again_later" ->
+                "Limite de pedidos atingido (máx. 6 por minuto). Aguarde alguns segundos."
+            "invalid_phone_for_provider" ->
+                "O número introduzido não corresponde ao método escolhido (M-Pesa: 84/85, e-Mola: 86/87, mKesh: 82/83)."
             "invalid_request" ->
                 "Pedido de pagamento inválido. Verifique o método e o número."
             else -> defaultHttpMessage(code)
