@@ -59,8 +59,14 @@ interface FamilyGuardDao {
     @Query("DELETE FROM cached_children")
     suspend fun clearChildren()
 
-    @Query("SELECT * FROM pending_sync_events ORDER BY retryCount ASC, createdAtMs DESC LIMIT 50")
+    @Query("SELECT * FROM pending_sync_events ORDER BY retryCount ASC, createdAtMs DESC LIMIT 100")
     suspend fun getPendingSyncEvents(): List<PendingSyncEntity>
+
+    @Query("SELECT * FROM pending_sync_events ORDER BY retryCount ASC, createdAtMs DESC LIMIT :limit")
+    suspend fun getPendingSyncBatch(limit: Int): List<PendingSyncEntity>
+
+    @Query("SELECT COUNT(*) FROM pending_sync_events")
+    suspend fun countPendingSyncEvents(): Int
 
     @Query("SELECT COUNT(*) FROM pending_sync_events")
     fun observePendingCount(): Flow<Int>
@@ -74,8 +80,8 @@ interface FamilyGuardDao {
     @Query("UPDATE pending_sync_events SET retryCount = retryCount + 1 WHERE dedupKey = :dedupKey")
     suspend fun incrementRetry(dedupKey: String)
 
-    // Keep offline queue bounded to save storage on device
-    @Query("DELETE FROM pending_sync_events WHERE dedupKey NOT IN (SELECT dedupKey FROM pending_sync_events ORDER BY createdAtMs DESC LIMIT 200)")
+    // Keep offline queue generously bounded (5000 events ≈ 1.5 MB) so multi-day offline history is preserved
+    @Query("DELETE FROM pending_sync_events WHERE dedupKey NOT IN (SELECT dedupKey FROM pending_sync_events ORDER BY createdAtMs DESC LIMIT 5000)")
     suspend fun pruneSyncQueue()
 
     @Query("SELECT * FROM cached_audit_logs ORDER BY timestampMs DESC LIMIT 100")

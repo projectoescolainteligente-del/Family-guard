@@ -67,12 +67,12 @@ fun friendlyFirestoreMessage(exception: Throwable): String {
     val raw = firestoreError?.message ?: exception.message.orEmpty()
     return when {
         firestoreError?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED ->
-            "Sem permissão para aceder a este registo. Verifique a sessão iniciada."
+            "Sem permissão. Verifique a sessão."
         firestoreError?.code == FirebaseFirestoreException.Code.UNAVAILABLE ||
             raw.contains("offline", ignoreCase = true) ->
-            "Sem ligação à internet. Os dados foram guardados localmente para sincronização."
+            "Sem internet. Guardado offline."
         raw.contains("Quota exceeded", ignoreCase = true) ->
-            "Limite diário de leituras do Firebase atingido. Tente novamente amanhã."
-        else -> "Não foi possível sincronizar os dados agora. Tente novamente."
+            "Limite diário atingido. Tente amanhã."
+        else -> "Falha ao sincronizar. Tente novamente."
     }
 }

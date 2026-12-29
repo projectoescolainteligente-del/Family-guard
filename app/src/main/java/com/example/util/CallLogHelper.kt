@@ -29,7 +29,7 @@ object CallLogHelper {
         return "call_${safeTs}_$phoneHash"
     }
 
-    fun readRecentCallLogs(context: Context, limit: Int = 150): List<LocalCallEntry> {
+    fun readRecentCallLogs(context: Context, limit: Int = 500): List<LocalCallEntry> {
         if (!hasCallLogPermission(context)) return emptyList()
         val results = mutableListOf<LocalCallEntry>()
         val projection = arrayOf(

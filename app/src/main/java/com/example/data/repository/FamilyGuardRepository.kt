@@ -286,7 +286,7 @@ class FamilyGuardRepository(
 
     fun observePendingSyncCount(): Flow<Int> = dao.observePendingCount()
 
-    fun observeNotifications(uid: String): Flow<List<SharedNotification>> = flow {
+    fun observeNotifications(uid: String, limit: Long = 500L): Flow<List<SharedNotification>> = flow {
         if (uid.isBlank()) {
             emit(emptyList())
             return@flow
@@ -299,7 +299,7 @@ class FamilyGuardRepository(
                 logPermissionDenied = false,
                 source = userDoc(uid).collection("sharedNotifications")
                     .orderBy("timestampMs", Query.Direction.DESCENDING)
-                    .limit(500)
+                    .limit(limit.coerceIn(50L, 5000L))
                     .snapshots()
                     .map { snap ->
                         snap.toObjects(
@@ -311,7 +311,7 @@ class FamilyGuardRepository(
         )
     }
 
-    fun observeCallLogs(uid: String): Flow<List<CallLogRecord>> = flow {
+    fun observeCallLogs(uid: String, limit: Long = 250L): Flow<List<CallLogRecord>> = flow {
         if (uid.isBlank()) {
             emit(emptyList())
             return@flow
@@ -323,7 +323,7 @@ class FamilyGuardRepository(
                 uid = uid,
                 source = userDoc(uid).collection("callLogs")
                     .orderBy("timestampMs", Query.Direction.DESCENDING)
-                    .limit(250)
+                    .limit(limit.coerceIn(50L, 3000L))
                     .snapshots()
                     .map { snap ->
                         snap.toObjects(
@@ -1294,9 +1294,43 @@ class FamilyGuardRepository(
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
+        } catch (e: FirebaseFirestoreException) {
+            val isPermanent = e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED ||
+                e.code == FirebaseFirestoreException.Code.INVALID_ARGUMENT
+            if (!isPermanent) {
+                val payload = JSONObject().apply {
+                    put("childId", childId)
+                    put("appName", appName)
+                    put("category", category.name)
+                    put("contentPreview", sanitized.safePreview)
+                    put("sensitiveFiltered", sanitized.wasFiltered)
+                    put("direction", direction.name)
+                    put("timestampMs", nowMs)
+                }
+                dao.enqueueSyncEvent(
+                    PendingSyncEntity(dedupId, "NOTIFICATION", payload.toString(), ownerUid, nowMs)
+                )
+                SyncWorker.enqueueImmediate(context)
+                Result.success(Unit)
+            } else {
+                handleFirestoreError(e, OperationType.CREATE, path)
+                Result.failure(e)
+            }
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, path)
-            Result.failure(e)
+            val payload = JSONObject().apply {
+                put("childId", childId)
+                put("appName", appName)
+                put("category", category.name)
+                put("contentPreview", sanitized.safePreview)
+                put("sensitiveFiltered", sanitized.wasFiltered)
+                put("direction", direction.name)
+                put("timestampMs", nowMs)
+            }
+            dao.enqueueSyncEvent(
+                PendingSyncEntity(dedupId, "NOTIFICATION", payload.toString(), ownerUid, nowMs)
+            )
+            SyncWorker.enqueueImmediate(context)
+            Result.success(Unit)
         }
     }
 

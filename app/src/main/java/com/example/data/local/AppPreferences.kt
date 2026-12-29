@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
@@ -33,7 +34,8 @@ data class LocalPrefsState(
     val pendingBillingPhone: String? = null,
     val pendingBillingOrderId: String? = null,
     val pendingBillingCreatedAtMs: Long = 0L,
-    val readThreadWatermarks: Map<String, Long> = emptyMap()
+    val readThreadWatermarks: Map<String, Long> = emptyMap(),
+    val mutedNotificationApps: Set<String> = emptySet()
 )
 
 class AppPreferences(private val context: Context) {
@@ -57,6 +59,7 @@ class AppPreferences(private val context: Context) {
         val PENDING_BILLING_ORDER_ID = stringPreferencesKey("pending_billing_order_id")
         val PENDING_BILLING_CREATED_AT_MS = longPreferencesKey("pending_billing_created_at_ms")
         val READ_THREAD_WATERMARKS_JSON = stringPreferencesKey("read_thread_watermarks_json")
+        val MUTED_NOTIFICATION_APPS_JSON = stringPreferencesKey("muted_notification_apps_json")
     }
 
     val prefsFlow: Flow<LocalPrefsState> = context.dataStore.data.map { prefs ->
@@ -78,7 +81,8 @@ class AppPreferences(private val context: Context) {
             pendingBillingPhone = prefs[Keys.PENDING_BILLING_PHONE],
             pendingBillingOrderId = prefs[Keys.PENDING_BILLING_ORDER_ID],
             pendingBillingCreatedAtMs = prefs[Keys.PENDING_BILLING_CREATED_AT_MS] ?: 0L,
-            readThreadWatermarks = parseWatermarksJson(prefs[Keys.READ_THREAD_WATERMARKS_JSON])
+            readThreadWatermarks = parseWatermarksJson(prefs[Keys.READ_THREAD_WATERMARKS_JSON]),
+            mutedNotificationApps = parseMutedAppsJson(prefs[Keys.MUTED_NOTIFICATION_APPS_JSON])
         )
     }
 
@@ -211,6 +215,43 @@ class AppPreferences(private val context: Context) {
             val json = JSONObject()
             for ((k, v) in bounded) json.put(k, v)
             prefs[Keys.READ_THREAD_WATERMARKS_JSON] = json.toString()
+        }
+    }
+
+    suspend fun setMutedNotificationApp(appName: String, muted: Boolean) {
+        val normalized = appName.trim().lowercase()
+        if (normalized.isBlank()) return
+        context.dataStore.edit { prefs ->
+            val current = parseMutedAppsJson(prefs[Keys.MUTED_NOTIFICATION_APPS_JSON]).toMutableSet()
+            val changed = if (muted) current.add(normalized) else current.remove(normalized)
+            if (!changed) return@edit
+            val arr = JSONArray()
+            current.sorted().forEach { arr.put(it) }
+            prefs[Keys.MUTED_NOTIFICATION_APPS_JSON] = arr.toString()
+        }
+    }
+
+    suspend fun setMutedNotificationApps(mutedApps: Set<String>) {
+        val normalized = mutedApps.map { it.trim().lowercase() }.filter { it.isNotBlank() }.toSortedSet()
+        context.dataStore.edit { prefs ->
+            val arr = JSONArray()
+            normalized.forEach { arr.put(it) }
+            prefs[Keys.MUTED_NOTIFICATION_APPS_JSON] = arr.toString()
+        }
+    }
+
+    private fun parseMutedAppsJson(raw: String?): Set<String> {
+        if (raw.isNullOrBlank()) return emptySet()
+        return try {
+            val arr = JSONArray(raw)
+            val result = linkedSetOf<String>()
+            for (i in 0 until arr.length()) {
+                val value = arr.optString(i).trim().lowercase()
+                if (value.isNotBlank()) result.add(value)
+            }
+            result
+        } catch (_: Exception) {
+            emptySet()
         }
     }
 

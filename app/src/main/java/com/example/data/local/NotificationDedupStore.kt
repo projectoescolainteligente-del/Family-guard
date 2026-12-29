@@ -5,7 +5,7 @@ import org.json.JSONArray
 
 /**
  * Bounded, persisted cache of notification dedupKeys already written to Firestore (or confirmed
- * permanently rejected). Prevents NotificationListener backfill and MessagingStyle takeLast(5)
+ * permanently rejected). Prevents NotificationListener backfill and MessagingStyle takeLast(50)
  * updates from re-enqueuing existing Firestore document IDs where `allow update: if false`
  * would return PERMISSION_DENIED and stall the offline sync queue.
  */
@@ -13,7 +13,7 @@ object NotificationDedupStore {
 
     private const val PREFS_NAME = "family_guard_notif_dedup"
     private const val KEY_SENT_LIST = "sent_keys_json"
-    private const val MAX_KEYS = 1200
+    private const val MAX_KEYS = 4000
 
     private val lock = Any()
     private var loaded = false

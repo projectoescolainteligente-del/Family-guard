@@ -163,7 +163,7 @@ class BillingApiClient(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            BillingApiResult.NetworkError("Não foi possível confirmar o estado do servidor de facturação.")
+            BillingApiResult.NetworkError("Falha ao verificar servidor.")
         } finally {
             conn?.disconnect()
         }
@@ -176,18 +176,18 @@ class BillingApiClient(
     ): BillingApiResult<BillingCheckoutResponse> {
         if (!checkoutEnabled) {
             return BillingApiResult.Disabled(
-                "Cobranças reais estão desactivadas até à autorização final."
+                "Pagamentos desactivados."
             )
         }
         if (!provider.selectable) {
-            return BillingApiResult.HttpError(400, "Seleccione M-Pesa, e-Mola ou mKesh.")
+            return BillingApiResult.HttpError(400, "Escolha M-Pesa, e-Mola ou mKesh.")
         }
         val normalizedPhone = "+258${phoneDigits.filter(Char::isDigit)}"
         if (!validMozPhoneRegex.matches(normalizedPhone)) {
-            return BillingApiResult.HttpError(400, "Número de telemóvel inválido (+258 82–87).")
+            return BillingApiResult.HttpError(400, "Número inválido (82–87).")
         }
         if (!validUuidRegex.matches(idempotencyKey)) {
-            return BillingApiResult.HttpError(400, "Chave de idempotência inválida.")
+            return BillingApiResult.HttpError(400, "Chave inválida.")
         }
 
         val body = JSONObject().apply {
@@ -219,7 +219,7 @@ class BillingApiClient(
     suspend fun getOrder(orderId: String): BillingApiResult<BillingOrderStatusResponse> {
         val trimmed = orderId.trim()
         if (!validOrderIdRegex.matches(trimmed)) {
-            return BillingApiResult.HttpError(400, "Identificador de pedido inválido.")
+            return BillingApiResult.HttpError(400, "Pedido inválido.")
         }
         val encoded = URLEncoder.encode(trimmed, "UTF-8")
         return executeJsonRequest(
@@ -275,12 +275,12 @@ class BillingApiClient(
             throw e
         } catch (e: Exception) {
             return@withContext BillingApiResult.AuthError(
-                "Não foi possível obter o token da sessão Google."
+                "Erro na sessão Google."
             )
         }
         if (token.isNullOrBlank()) {
             return@withContext BillingApiResult.AuthError(
-                "Inicie sessão com Google antes de consultar a facturação."
+                "Inicie sessão com Google."
             )
         }
 
@@ -288,10 +288,10 @@ class BillingApiClient(
         val url = try {
             URL(fullUrl)
         } catch (e: Exception) {
-            return@withContext BillingApiResult.NetworkError("Endereço de facturação inválido.")
+            return@withContext BillingApiResult.NetworkError("Endereço inválido.")
         }
         if (!url.protocol.equals("https", ignoreCase = true)) {
-            return@withContext BillingApiResult.NetworkError("Apenas ligações HTTPS são permitidas.")
+            return@withContext BillingApiResult.NetworkError("Ligação insegura bloqueada.")
         }
 
         var conn: HttpURLConnection? = null
@@ -339,11 +339,11 @@ class BillingApiClient(
             throw e
         } catch (_: SocketTimeoutException) {
             BillingApiResult.NetworkError(
-                "O servidor está a demorar a responder. Aguarde alguns segundos e toque em 'Actualizar estado da subscrição'."
+                "Servidor lento. Actualize o estado."
             )
         } catch (e: Exception) {
             BillingApiResult.NetworkError(
-                "Sem ligação ao servidor de facturação neste momento."
+                "Sem ligação ao servidor."
             )
         } finally {
             conn?.disconnect()
@@ -353,55 +353,51 @@ class BillingApiClient(
     internal fun mapWorkerErrorMessage(code: Int, rawError: String): String {
         return when (rawError.trim().lowercase()) {
             "live_payments_disabled" ->
-                "Pagamentos reais desactivados no servidor até autorização final."
+                "Pagamentos desactivados."
             "authentication_required" ->
-                "Sessão necessária. Inicie sessão com Google para consultar a facturação."
+                "Sessão necessária."
             "invalid_auth" ->
-                "Sessão expirada ou inválida. Volte a iniciar sessão com Google."
+                "Sessão inválida. Entre novamente."
             "order_not_found" ->
-                "Pedido de pagamento não encontrado na sua conta."
+                "Pedido não encontrado."
             "not_found" ->
-                "Endpoint de facturação não encontrado no servidor."
-            "rate_limited", "too_many_requests" ->
-                "Limite de pedidos atingido (máx. 6 por minuto). Aguarde alguns segundos."
+                "Serviço não encontrado."
+            "rate_limited", "too_many_requests", "try_again_later" ->
+                "Muitos pedidos (máx. 6 por minuto)."
             "account_suspended" ->
-                "Conta suspensa pelo administrador. Não é possível iniciar pagamentos."
+                "Conta suspensa."
             "guardian_required", "not_eligible", "forbidden" ->
-                "Apenas encarregados elegíveis podem iniciar pagamentos."
-            "idempotency_conflict" ->
-                "Esta tentativa de pagamento já foi submetida. Toque em 'Actualizar estado da subscrição'."
+                "Apenas encarregados elegíveis."
+            "idempotency_conflict", "pay_idempotency_conflict" ->
+                "Pedido já enviado. Actualize o estado."
             "pending_checkout_exists" ->
-                "Já existe um pagamento pendente na sua conta. Conclua ou cancele no telemóvel e toque em 'Actualizar estado da subscrição'."
+                "Já existe pagamento pendente."
             "unresolved_order_review", "legacy_order_review_required" ->
-                "Existe uma tentativa anterior em revisão. Toque em 'Actualizar estado da subscrição' ou contacte o suporte."
+                "Pedido anterior em revisão."
             "pay_checkout_unresolved_retry_same_key" ->
-                "A confirmação com o PAY está pendente. Toque em 'Actualizar estado da subscrição' antes de tentar novamente."
+                "Confirmação pendente. Actualize."
             "pay_merchant_not_active" ->
-                "A conta comercial no PAY ainda não está activa para cobranças."
-            "pay_idempotency_conflict" ->
-                "Esta tentativa de pagamento já foi enviada. Toque em 'Actualizar estado da subscrição'."
-            "try_again_later" ->
-                "Limite de pedidos atingido (máx. 6 por minuto). Aguarde alguns segundos."
+                "Pagamento indisponível."
             "invalid_phone_for_provider" ->
-                "O número introduzido não corresponde ao método escolhido (M-Pesa: 84/85, e-Mola: 86/87, mKesh: 82/83)."
+                "Prefixo inválido para este método."
             "invalid_request", "pay_request_rejected" ->
-                "O PAY recusou temporariamente o pedido. Aguarde 1–2 minutos, confirme o saldo/número e tente novamente."
+                "Pedido recusado. Tente em 1 min."
             "invalid_checkout_request", "invalid_provider_or_phone" ->
-                "Dados de pagamento inválidos. Confirme o método e o número (82–87)."
+                "Dados inválidos. Confira o número."
             "pay_auth_failed" ->
-                "Falha de autenticação com o PAY. Contacte o suporte."
+                "Falha no servidor PAY."
             "pay_query_failed", "payment_verification_failed", "payment_reference_missing", "unknown_pay_state" ->
-                "Não foi possível confirmar o estado no PAY agora. Tente actualizar dentro de instantes."
+                "Falha ao confirmar. Actualize."
             "auth_lookup_failed" ->
-                "Não foi possível validar a sua sessão Google. Tente novamente."
+                "Falha ao validar sessão."
             "firestore_access_failed", "write_conflict", "atomic_commit_retry" ->
-                "Serviço temporariamente ocupado. Aguarde alguns segundos e tente novamente."
+                "Serviço ocupado. Tente novamente."
             "billing_not_configured", "rate_limit_not_configured" ->
-                "Serviço de facturação em manutenção temporária."
+                "Pagamentos em manutenção."
             "order_history_review_required", "refund_manual_review" ->
-                "A sua conta precisa de revisão de histórico pelo suporte."
+                "Conta em revisão. Contacte suporte."
             else -> if (rawError.trim().lowercase().startsWith("billing_auth_")) {
-                "Serviço de facturação temporariamente indisponível. Contacte o suporte."
+                "Serviço indisponível."
             } else {
                 defaultHttpMessage(code)
             }
@@ -409,13 +405,13 @@ class BillingApiClient(
     }
 
     private fun defaultHttpMessage(code: Int): String = when (code) {
-        401 -> "Sessão expirada ou inválida. Volte a iniciar sessão."
-        403 -> "Acesso negado pelo servidor de facturação."
-        404 -> "Registo ou endpoint de facturação não encontrado."
-        409 -> "Pedido em conflito ou já processado."
-        429 -> "Limite de pedidos atingido (máx. 6 por minuto). Aguarde alguns segundos."
-        503 -> "Serviço de facturação temporariamente indisponível. Tente novamente dentro de instantes."
-        else -> "Erro do servidor de facturação (HTTP $code)."
+        401 -> "Sessão inválida."
+        403 -> "Acesso negado."
+        404 -> "Não encontrado."
+        409 -> "Pedido já em curso."
+        429 -> "Muitos pedidos. Aguarde."
+        503 -> "Serviço indisponível."
+        else -> "Erro no pagamento (HTTP $code)."
     }
 
     private fun JSONObject.optStringOrNull(key: String): String? =

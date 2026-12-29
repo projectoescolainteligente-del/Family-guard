@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -23,6 +24,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.CallMade
@@ -30,13 +32,16 @@ import androidx.compose.material.icons.automirrored.rounded.CallMissed
 import androidx.compose.material.icons.automirrored.rounded.CallReceived
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DoneAll
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.NotificationsNone
+import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.Phone
 import androidx.compose.material.icons.rounded.PhoneDisabled
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -48,10 +53,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -114,6 +122,13 @@ fun NotificationsScreen(
     onMarkThreadsRead: (Map<String, Long>) -> Unit = {},
     deviceTrialReused: Boolean = false,
     focusedDeviceName: String? = null,
+    hasMoreNotifications: Boolean = false,
+    onLoadMoreNotifications: () -> Unit = {},
+    hasMoreCallLogs: Boolean = false,
+    onLoadMoreCallLogs: () -> Unit = {},
+    mutedApps: Set<String> = emptySet(),
+    onToggleMutedApp: (String, Boolean) -> Unit = { _, _ -> },
+    onSetMutedApps: (Set<String>) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -124,6 +139,7 @@ fun NotificationsScreen(
     var selectedContactKey by remember { mutableStateOf<String?>(null) }
     var openedCallThread by remember { mutableStateOf<ContactChatThread?>(null) }
     var showShareDialog by remember { mutableStateOf(false) }
+    var showManageAppsDialog by remember { mutableStateOf(false) }
     val lifecycleOwner = LocalLifecycleOwner.current
     var listenerEnabled by remember { mutableStateOf(DeviceInfoHelper.isNotificationListenerEnabled(context)) }
     DisposableEffect(lifecycleOwner) {
@@ -142,10 +158,35 @@ fun NotificationsScreen(
     val childCalls = remember(callLogs, activeChild) {
         callLogs.filter { activeChild == null || it.childId == activeChild.id }
     }
-
-    val availableApps = remember(childNotifs) {
+    val visibleChildNotifs = remember(childNotifs, mutedApps) {
+        if (mutedApps.isEmpty()) childNotifs
+        else childNotifs.filter { it.appName.trim().lowercase() !in mutedApps }
+    }
+    val notificationCountsByApp = remember(childNotifs) {
+        childNotifs.groupingBy { it.appName.trim().lowercase() }.eachCount()
+    }
+    val allAppsForManager = remember(childNotifs, mutedApps) {
         val priorityOrder = PRIORITY_NOTIF_APPS.withIndex().associate { it.value.lowercase() to it.index }
-        val sorted = childNotifs
+        val byKey = linkedMapOf<String, String>()
+        PRIORITY_NOTIF_APPS.forEach { byKey[it.lowercase()] = it }
+        childNotifs.forEach { n ->
+            val clean = n.appName.trim()
+            if (clean.isNotBlank()) byKey.putIfAbsent(clean.lowercase(), clean)
+        }
+        mutedApps.forEach { key ->
+            if (key.isNotBlank()) {
+                byKey.putIfAbsent(key, key.replaceFirstChar { it.uppercase() })
+            }
+        }
+        byKey.values.sortedWith(
+            compareBy<String> { priorityOrder[it.lowercase()] ?: Int.MAX_VALUE }
+                .thenBy { it.lowercase() }
+        )
+    }
+
+    val availableApps = remember(visibleChildNotifs) {
+        val priorityOrder = PRIORITY_NOTIF_APPS.withIndex().associate { it.value.lowercase() to it.index }
+        val sorted = visibleChildNotifs
             .map { it.appName.trim() }
             .filter { it.isNotBlank() }
             .distinctBy { it.lowercase() }
@@ -161,8 +202,8 @@ fun NotificationsScreen(
         "Todas"
     }
 
-    val filteredNotifs = remember(childNotifs, effectiveSelectedApp) {
-        childNotifs.filter { n ->
+    val filteredNotifs = remember(visibleChildNotifs, effectiveSelectedApp) {
+        visibleChildNotifs.filter { n ->
             effectiveSelectedApp == "Todas" || n.appName.equals(effectiveSelectedApp, ignoreCase = true)
         }
     }
@@ -329,15 +370,72 @@ fun NotificationsScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            OutlinedButton(
-                                onClick = { showShareDialog = true },
-                                enabled = activeChild != null,
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.testTag("add_shared_notification_button")
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Registar")
+                                IconButton(
+                                    onClick = { showManageAppsDialog = true },
+                                    modifier = Modifier.testTag("manage_notification_apps_button")
+                                ) {
+                                    Icon(
+                                        imageVector = if (mutedApps.isNotEmpty()) Icons.Rounded.NotificationsOff else Icons.Rounded.Tune,
+                                        contentDescription = "Activar ou desactivar notificações por aplicação",
+                                        tint = if (mutedApps.isNotEmpty()) WarningAmber else MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = { showShareDialog = true },
+                                    enabled = activeChild != null,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.testTag("add_shared_notification_button")
+                                ) {
+                                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Registar")
+                                }
+                            }
+                        }
+
+                        if (mutedApps.isNotEmpty()) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = WarningAmber.copy(alpha = 0.12f),
+                                border = BorderStroke(1.dp, WarningAmber.copy(alpha = 0.35f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable(role = Role.Button) { showManageAppsDialog = true }
+                                    .testTag("muted_apps_banner")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.NotificationsOff,
+                                        contentDescription = null,
+                                        tint = WarningAmber,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = if (mutedApps.size == 1) {
+                                            "1 aplicação desactivada neste painel"
+                                        } else {
+                                            "${mutedApps.size} aplicações desactivadas neste painel"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        text = "Gerir",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = BrandTeal,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
                             }
                         }
 
@@ -437,7 +535,11 @@ fun NotificationsScreen(
                                 } else {
                                     "Sem notificações neste filtro"
                                 },
-                                description = "Quando o dispositivo vinculado receber mensagens, cada contacto ou número aparecerá aqui como uma conversa."
+                                description = if (mutedApps.isNotEmpty() && childNotifs.isNotEmpty() && visibleChildNotifs.isEmpty()) {
+                                    "Todas as aplicações com mensagens estão desactivadas. Toque em \"Gerir\" acima para voltar a activá-las."
+                                } else {
+                                    "Quando o dispositivo vinculado receber mensagens, cada contacto ou número aparecerá aqui como uma conversa."
+                                }
                             )
                         }
                     }
@@ -455,6 +557,29 @@ fun NotificationsScreen(
                             color = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
                             modifier = Modifier.padding(start = 76.dp, end = 16.dp)
                         )
+                    }
+                }
+                if (hasMoreNotifications) {
+                    item(key = "load_more_notifications") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            OutlinedButton(
+                                onClick = onLoadMoreNotifications,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("load_more_notifications_button")
+                            ) {
+                                Icon(Icons.Rounded.History, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Carregar histórico mais antigo")
+                            }
+                        }
                     }
                 }
                 item { Spacer(Modifier.height(18.dp)) }
@@ -608,6 +733,23 @@ fun NotificationsScreen(
                         }
                     }
                 }
+                if (hasMoreCallLogs) {
+                    item(key = "load_more_calls") {
+                        OutlinedButton(
+                            onClick = onLoadMoreCallLogs,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp)
+                                .height(48.dp)
+                                .testTag("load_more_calls_button")
+                        ) {
+                            Icon(Icons.Rounded.History, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Carregar chamadas mais antigas")
+                        }
+                    }
+                }
                 item { Spacer(Modifier.height(16.dp)) }
             }
         }
@@ -620,6 +762,17 @@ fun NotificationsScreen(
                 onShareNotification(activeChild.id, app, cat, text, includePreview, direction)
                 showShareDialog = false
             }
+        )
+    }
+
+    if (showManageAppsDialog) {
+        ManageNotificationAppsDialog(
+            apps = allAppsForManager,
+            mutedApps = mutedApps,
+            countsByApp = notificationCountsByApp,
+            onToggleMuted = onToggleMutedApp,
+            onSetMutedApps = onSetMutedApps,
+            onDismiss = { showManageAppsDialog = false }
         )
     }
 }
@@ -1202,4 +1355,180 @@ private fun ShareNotificationDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } }
     )
+}
+
+@Composable
+private fun ManageNotificationAppsDialog(
+    apps: List<String>,
+    mutedApps: Set<String>,
+    countsByApp: Map<String, Int>,
+    onToggleMuted: (String, Boolean) -> Unit,
+    onSetMutedApps: (Set<String>) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var filter by remember { mutableStateOf("") }
+    val filteredApps = remember(apps, filter) {
+        if (filter.isBlank()) apps
+        else apps.filter { it.contains(filter, ignoreCase = true) }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 24.dp)
+                .testTag("manage_notification_apps_dialog"),
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
+            tonalElevation = 4.dp
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Tune,
+                        contentDescription = null,
+                        tint = BrandTeal,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Notificações por aplicação",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Desactive as apps que não quer ver neste painel. O histórico continua guardado.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = filter,
+                    onValueChange = { filter = it },
+                    placeholder = { Text("Procurar aplicação...") },
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("manage_apps_search_input")
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    TextButton(
+                        onClick = { onSetMutedApps(emptySet()) },
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("enable_all_notif_apps_button")
+                    ) {
+                        Text("Activar todas")
+                    }
+                    TextButton(
+                        onClick = { onSetMutedApps(apps.map { it.lowercase() }.toSet()) },
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("disable_all_notif_apps_button")
+                    ) {
+                        Text("Desactivar todas", color = SosRed)
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    if (filteredApps.isEmpty()) {
+                        Text(
+                            text = "Nenhuma aplicação encontrada.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 16.dp)
+                        )
+                    } else {
+                        filteredApps.forEach { appName ->
+                            val key = appName.trim().lowercase()
+                            val isMuted = key in mutedApps
+                            val count = countsByApp[key] ?: 0
+                            val safeTag = key.replace(Regex("[^a-z0-9]+"), "_").trim('_')
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { onToggleMuted(appName, !isMuted) }
+                                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = appName,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        color = if (isMuted) {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = when {
+                                            isMuted && count > 0 -> "Desactivada · $count no histórico"
+                                            isMuted -> "Desactivada"
+                                            count == 1 -> "Activa · 1 notificação"
+                                            count > 1 -> "Activa · $count notificações"
+                                            else -> "Activa"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isMuted) WarningAmber else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                Switch(
+                                    checked = !isMuted,
+                                    onCheckedChange = { enabled -> onToggleMuted(appName, !enabled) },
+                                    modifier = Modifier.testTag("toggle_notif_app_$safeTag")
+                                )
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                        }
+                    }
+                }
+
+                Button(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("manage_notification_apps_done_button")
+                ) {
+                    Text("Concluir", fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
 }

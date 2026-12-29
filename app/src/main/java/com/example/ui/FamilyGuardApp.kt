@@ -260,7 +260,9 @@ private fun AuthenticatedShell(
     val activeChild by viewModel.activeChild.collectAsStateWithLifecycle()
     val linkedChildProfile by viewModel.linkedChildProfile.collectAsStateWithLifecycle()
     val notifications by viewModel.notifications.collectAsStateWithLifecycle()
+    val notificationsLimit by viewModel.notificationsLimit.collectAsStateWithLifecycle()
     val callLogs by viewModel.callLogs.collectAsStateWithLifecycle()
+    val callLogsLimit by viewModel.callLogsLimit.collectAsStateWithLifecycle()
     val safeZones by viewModel.safeZones.collectAsStateWithLifecycle()
     val locationHistory by viewModel.locationHistory.collectAsStateWithLifecycle()
     val appUsage by viewModel.appUsage.collectAsStateWithLifecycle()
@@ -331,8 +333,13 @@ private fun AuthenticatedShell(
         viewModel.markAlertNotified(maxCreated)
     }
     val unreadAlerts = alerts.count { !it.acknowledged }
-    val unreadNotifications = remember(notifications, prefs.readThreadWatermarks) {
-        ContactThreadGrouper.countUnreadNotifications(notifications, prefs.readThreadWatermarks)
+    val unreadNotifications = remember(notifications, prefs.readThreadWatermarks, prefs.mutedNotificationApps) {
+        val visibleNotifs = if (prefs.mutedNotificationApps.isEmpty()) {
+            notifications
+        } else {
+            notifications.filter { it.appName.trim().lowercase() !in prefs.mutedNotificationApps }
+        }
+        ContactThreadGrouper.countUnreadNotifications(visibleNotifs, prefs.readThreadWatermarks)
     }
     val deviceTrialReused by viewModel.deviceTrialReused.collectAsStateWithLifecycle()
     val trialDaysLeft = userProfile?.takeIf {
@@ -578,6 +585,13 @@ private fun AuthenticatedShell(
                     onMarkThreadsRead = { viewModel.markNotificationThreadsRead(it) },
                     deviceTrialReused = deviceTrialReused,
                     focusedDeviceName = focusedNotifsChild.name,
+                    hasMoreNotifications = notifications.size >= notificationsLimit.toInt(),
+                    onLoadMoreNotifications = { viewModel.loadMoreNotifications() },
+                    hasMoreCallLogs = callLogs.size >= callLogsLimit.toInt(),
+                    onLoadMoreCallLogs = { viewModel.loadMoreCallLogs() },
+                    mutedApps = prefs.mutedNotificationApps,
+                    onToggleMutedApp = { app, muted -> viewModel.setNotificationAppMuted(app, muted) },
+                    onSetMutedApps = { apps -> viewModel.setMutedNotificationApps(apps) },
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -948,7 +962,14 @@ private fun AuthenticatedShell(
                                     },
                                     readThreadWatermarks = prefs.readThreadWatermarks,
                                     onMarkThreadsRead = { viewModel.markNotificationThreadsRead(it) },
-                                    deviceTrialReused = deviceTrialReused
+                                    deviceTrialReused = deviceTrialReused,
+                                    hasMoreNotifications = notifications.size >= notificationsLimit.toInt(),
+                                    onLoadMoreNotifications = { viewModel.loadMoreNotifications() },
+                                    hasMoreCallLogs = callLogs.size >= callLogsLimit.toInt(),
+                                    onLoadMoreCallLogs = { viewModel.loadMoreCallLogs() },
+                                    mutedApps = prefs.mutedNotificationApps,
+                                    onToggleMutedApp = { app, muted -> viewModel.setNotificationAppMuted(app, muted) },
+                                    onSetMutedApps = { apps -> viewModel.setMutedNotificationApps(apps) }
                                 )
                                 ParentNavDestination.LOCATION -> LocationScreen(
                                     activeChild = activeChild,

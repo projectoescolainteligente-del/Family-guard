@@ -121,6 +121,12 @@ class FamilyGuardViewModel(
     val isOnline: StateFlow<Boolean> = DeviceInfoHelper.observeOnlineStatus(appContext)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), true)
 
+    private val _notificationsLimit = MutableStateFlow(800L)
+    val notificationsLimit: StateFlow<Long> = _notificationsLimit.asStateFlow()
+
+    private val _callLogsLimit = MutableStateFlow(400L)
+    val callLogsLimit: StateFlow<Long> = _callLogsLimit.asStateFlow()
+
     val prefs: StateFlow<LocalPrefsState> = preferences.prefsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), LocalPrefsState())
 
@@ -295,14 +301,16 @@ class FamilyGuardViewModel(
     val notifications: StateFlow<List<SharedNotification>> = combine(
         activeFamilyOwnerUid,
         canSubscribeNotifications,
-        isSuspended
-    ) { familyUid, allowed, suspended ->
-        Triple(familyUid, allowed, suspended)
-    }.flatMapLatest { (familyUid, allowed, suspended) ->
+        isSuspended,
+        notificationsLimit
+    ) { familyUid, allowed, suspended, limit ->
+        Pair(Triple(familyUid, allowed, suspended), limit)
+    }.flatMapLatest { (state, limit) ->
+        val (familyUid, allowed, suspended) = state
         if (!allowed || suspended) {
             flowOf(emptyList())
         } else {
-            repository.observeNotifications(familyUid)
+            repository.observeNotifications(familyUid, limit = limit)
                 .onEach {
                     if (_notificationsAccessDenied.value) {
                         _notificationsAccessDenied.value = false
@@ -325,12 +333,14 @@ class FamilyGuardViewModel(
     val callLogs: StateFlow<List<CallLogRecord>> = combine(
         activeFamilyOwnerUid,
         isParentMode,
-        isSuspended
-    ) { familyUid, parentMode, suspended ->
-        Triple(familyUid, parentMode, suspended)
-    }.flatMapLatest { (familyUid, parentMode, suspended) ->
+        isSuspended,
+        callLogsLimit
+    ) { familyUid, parentMode, suspended, limit ->
+        Pair(Triple(familyUid, parentMode, suspended), limit)
+    }.flatMapLatest { (state, limit) ->
+        val (familyUid, parentMode, suspended) = state
         if (!parentMode || suspended) flowOf(emptyList())
-        else repository.observeCallLogs(familyUid).guardStream(emptyList(), "Chamadas")
+        else repository.observeCallLogs(familyUid, limit = limit).guardStream(emptyList(), "Chamadas")
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -442,6 +452,24 @@ class FamilyGuardViewModel(
                 }
             }
         }
+        // Trigger an immediate catch-up sync whenever connectivity returns after being offline
+        viewModelScope.launch {
+            var wasOffline = false
+            isOnline.collect { online ->
+                if (online && wasOffline) {
+                    SyncWorker.enqueueImmediate(appContext)
+                }
+                wasOffline = !online
+            }
+        }
+    }
+
+    fun loadMoreNotifications() {
+        _notificationsLimit.value = (_notificationsLimit.value + 500L).coerceAtMost(5000L)
+    }
+
+    fun loadMoreCallLogs() {
+        _callLogsLimit.value = (_callLogsLimit.value + 250L).coerceAtMost(3000L)
     }
 
     fun clearBanner() {
@@ -540,11 +568,11 @@ class FamilyGuardViewModel(
             val profile = userProfile.value
             val localRole = UserRole.fromRaw(prefs.value.selectedRole)
             if (isSuspended.value || profile?.isSuspended() == true) {
-                showMessage("Conta suspensa pelo administrador. Não é possível iniciar pagamentos.", isError = true)
+                showMessage("Conta suspensa.", isError = true)
                 return@launch
             }
             if (profile == null || profile.role != UserRole.PARENT.name || localRole != UserRole.PARENT) {
-                showMessage("Apenas contas de encarregado elegíveis podem iniciar pagamentos.", isError = true)
+                showMessage("Apenas encarregados elegíveis.", isError = true)
                 return@launch
             }
             _isBusy.value = true
@@ -555,10 +583,7 @@ class FamilyGuardViewModel(
             }
             if (serverStatus?.canAcceptLiveCheckout != true) {
                 _isBusy.value = false
-                showMessage(
-                    "O servidor de facturação ainda não confirmou pagamentos activos.",
-                    isError = true
-                )
+                showMessage("Pagamentos indisponíveis.", isError = true)
                 return@launch
             }
             val idempotencyKey = preferences.getOrCreateBillingIdempotencyKey(provider.name, phoneDigits)
@@ -571,18 +596,18 @@ class FamilyGuardViewModel(
                     val orderId = result.data.orderId
                     val shortRef = orderId.removePrefix("ord_").take(8).uppercase()
                     if (orderId.isBlank()) {
-                        showMessage("Pedido enviado. Aguarde a confirmação do pagamento no telemóvel.")
+                        showMessage("Pedido enviado. Aguarde no telemóvel.")
                     } else if (statusEnum == BillingOrderStatus.PENDING) {
                         preferences.setPendingBillingOrderId(orderId)
                         showMessage(
-                            "Pedido #$shortRef enviado. Confirme o PIN no ${provider.labelPt} para activar os 30 dias."
+                            "Pedido #$shortRef enviado. Confirme no ${provider.labelPt}."
                         )
                     } else if (statusEnum == BillingOrderStatus.PAID) {
                         preferences.clearPendingBillingAttempt()
-                        showMessage("Pagamento confirmado (#$shortRef). A sua subscrição de 30 dias está activa!")
+                        showMessage("Pago (#$shortRef). +30 dias activos!")
                     } else {
                         preferences.clearPendingBillingAttempt()
-                        showMessage("Pedido #$shortRef terminado: ${statusEnum.labelPt}. Pode tentar novamente.", isError = true)
+                        showMessage("Pedido #$shortRef: ${statusEnum.labelPt}.", isError = true)
                     }
                 }
                 is BillingApiResult.AuthError -> showMessage(result.message, isError = true)
@@ -634,7 +659,7 @@ class FamilyGuardViewModel(
                         val liveNote = if (serverStatus?.canAcceptLiveCheckout == true) {
                             "Pagamentos activos."
                         } else {
-                            "Aguardar confirmação de pagamentos activos no servidor."
+                            "A verificar servidor."
                         }
                         showMessage("Subscrição: ${subRes.data.status}. $liveNote")
                     }
@@ -651,7 +676,7 @@ class FamilyGuardViewModel(
     fun clearPendingBillingAttempt() {
         viewModelScope.launch {
             preferences.clearPendingBillingAttempt()
-            showMessage("Tentativa de renovação limpa.")
+            showMessage("Tentativa limpa.")
         }
     }
 
@@ -1016,7 +1041,7 @@ class FamilyGuardViewModel(
             val ownerForDedup = targetOwner ?: currentUserId
             val lastTs = currentPrefs.lastSyncedCallTimestampMs
             val entries = withContext(Dispatchers.IO) {
-                CallLogHelper.readRecentCallLogs(appContext, limit = 150)
+                CallLogHelper.readRecentCallLogs(appContext, limit = 500)
                     .filter {
                         !NotificationDedupStore.contains(
                             appContext,
@@ -1076,6 +1101,18 @@ class FamilyGuardViewModel(
         if (updates.isEmpty()) return
         viewModelScope.launch {
             preferences.markThreadsRead(updates)
+        }
+    }
+
+    fun setNotificationAppMuted(appName: String, muted: Boolean) {
+        viewModelScope.launch {
+            preferences.setMutedNotificationApp(appName, muted)
+        }
+    }
+
+    fun setMutedNotificationApps(mutedApps: Set<String>) {
+        viewModelScope.launch {
+            preferences.setMutedNotificationApps(mutedApps)
         }
     }
 

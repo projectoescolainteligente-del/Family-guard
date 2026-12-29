@@ -83,6 +83,7 @@ class FamilyGuardNotificationListener : NotificationListenerService() {
 
     override fun onListenerConnected() {
         super.onListenerConnected()
+        SyncWorker.schedulePeriodic(applicationContext)
         registerCallLogObserverIfPermitted()
         scheduleRealTimeCallSync(delayMs = 300L)
         try {
@@ -150,7 +151,7 @@ class FamilyGuardNotificationListener : NotificationListenerService() {
                 if (prefs.selectedRole != com.example.data.model.UserRole.CHILD.name) return@launch
                 val parentUid = prefs.pairedParentUid ?: return@launch
                 val childId = prefs.pairedChildId ?: return@launch
-                val entries = CallLogHelper.readRecentCallLogs(applicationContext, limit = 150)
+                val entries = CallLogHelper.readRecentCallLogs(applicationContext, limit = 500)
                 if (entries.isEmpty()) return@launch
                 val dao = FamilyGuardDatabase.getInstance(applicationContext).familyGuardDao()
                 var enqueued = 0
@@ -257,7 +258,7 @@ class FamilyGuardNotificationListener : NotificationListenerService() {
             }.orEmpty()
             val partnerName = convTitle.ifBlank { lastPartnerName.ifBlank { safeTitlePartner } }
 
-            for (msg in messagingStyle.messages.takeLast(15)) {
+            for (msg in messagingStyle.messages.takeLast(50)) {
                 val rawMsgText = msg.text?.toString()?.trim().orEmpty()
                 val msgBody = rawMsgText.ifBlank {
                     if (!msg.dataMimeType.isNullOrBlank()) "[Mídia/Ficheiro]" else ""
