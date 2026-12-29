@@ -5,6 +5,7 @@ import com.example.data.model.BILLING_CURRENCY
 import com.example.data.model.BILLING_DURATION_DAYS
 import com.example.data.model.BILLING_PLAN_ID
 import com.example.data.model.BillingPaymentMethod
+import com.example.data.model.findBillingPlan
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
@@ -172,13 +173,16 @@ class BillingApiClient(
     suspend fun createCheckout(
         provider: BillingPaymentMethod,
         phoneDigits: String,
-        idempotencyKey: String
+        idempotencyKey: String,
+        planId: String = BILLING_PLAN_ID
     ): BillingApiResult<BillingCheckoutResponse> {
         if (!checkoutEnabled) {
             return BillingApiResult.Disabled(
                 "Pagamentos desactivados."
             )
         }
+        val selectedPlan = findBillingPlan(planId)
+            ?: return BillingApiResult.HttpError(400, "Plano inválido.")
         if (!provider.selectable) {
             return BillingApiResult.HttpError(400, "Escolha M-Pesa, e-Mola ou mKesh.")
         }
@@ -193,7 +197,7 @@ class BillingApiClient(
         val body = JSONObject().apply {
             put("provider", provider.name)
             put("phoneNumber", normalizedPhone)
-            put("planId", BILLING_PLAN_ID)
+            put("planId", selectedPlan.planId)
             put("idempotencyKey", idempotencyKey)
         }
 
@@ -207,9 +211,9 @@ class BillingApiClient(
             BillingCheckoutResponse(
                 orderId = orderId,
                 status = json.optString("status", "PENDING"),
-                amountMzn = json.optInt("amountMzn", BILLING_AMOUNT_MZN),
+                amountMzn = json.optInt("amountMzn", selectedPlan.amountMzn),
                 currency = json.optString("currency", BILLING_CURRENCY),
-                durationDays = json.optInt("durationDays", BILLING_DURATION_DAYS),
+                durationDays = json.optInt("durationDays", selectedPlan.durationDays),
                 provider = json.optString("provider", provider.name),
                 idempotencyKey = idempotencyKey
             )

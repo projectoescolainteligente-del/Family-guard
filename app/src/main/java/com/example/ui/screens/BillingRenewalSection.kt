@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,6 +31,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -47,13 +50,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.data.model.AccountStatus
-import com.example.data.model.BILLING_AMOUNT_MZN
-import com.example.data.model.BILLING_DURATION_DAYS
+import com.example.data.model.BILLING_PLANS
+import com.example.data.model.BILLING_PLAN_ID
 import com.example.data.model.BillingOrder
 import com.example.data.model.BillingOrderStatus
 import com.example.data.model.BillingPaymentMethod
+import com.example.data.model.BillingPlanOption
 import com.example.data.model.BillingSubscription
 import com.example.data.model.UserProfile
+import com.example.data.model.findBillingPlan
 import com.example.data.remote.BILLING_CHECKOUT_ENABLED
 import com.example.ui.components.EmptyState
 import com.example.ui.components.LoadingState
@@ -82,7 +87,7 @@ fun BillingRenewalSection(
     pendingIdempotencyKey: String? = null,
     pendingOrderId: String? = null,
     onCheckServerStatus: (() -> Unit)? = null,
-    onStartCheckout: ((BillingPaymentMethod, String) -> Unit)? = null,
+    onStartCheckout: ((BillingPaymentMethod, String, String) -> Unit)? = null,
     onRefreshWorkerStatus: (() -> Unit)? = null,
     onClearPendingAttempt: (() -> Unit)? = null,
     modifier: Modifier = Modifier
@@ -92,6 +97,10 @@ fun BillingRenewalSection(
     }
 
     val nowMs = System.currentTimeMillis()
+    var selectedPlanId by remember { mutableStateOf(BILLING_PLAN_ID) }
+    val selectedPlan = remember(selectedPlanId) {
+        findBillingPlan(selectedPlanId) ?: BILLING_PLANS.first { it.planId == BILLING_PLAN_ID }
+    }
     var selectedMethod by remember { mutableStateOf(BillingPaymentMethod.MPESA) }
     var phoneDigits by remember { mutableStateOf("") }
 
@@ -100,6 +109,7 @@ fun BillingRenewalSection(
     val isManualActive = userProfile?.accountStatus == AccountStatus.ACTIVE.name
     val isPaidActive = subscription?.isActivePaid(nowMs) == true
     val paidDaysLeft = subscription?.remainingPaidDays(nowMs) ?: 0
+    val activePlanDays = (subscription?.durationDays ?: selectedPlan.durationDays).coerceAtLeast(1)
     val trialDaysLeft = userProfile?.remainingTrialDays(nowMs) ?: 0
 
     val expectedPrefixesLabel = when (selectedMethod) {
@@ -139,9 +149,9 @@ fun BillingRenewalSection(
         )
         isPaidActive -> QuadState(
             "Plano activo",
-            "$paidDaysLeft/$BILLING_DURATION_DAYS dias",
-            (paidDaysLeft.toFloat() / BILLING_DURATION_DAYS.toFloat()).coerceIn(0.05f, 1f),
-            if (paidDaysLeft <= 5) WarningAmber else SafeEmerald
+            "$paidDaysLeft/$activePlanDays dias",
+            (paidDaysLeft.toFloat() / activePlanDays.toFloat()).coerceIn(0.05f, 1f),
+            if (paidDaysLeft <= 3) WarningAmber else SafeEmerald
         )
         isTrialActive -> QuadState(
             "Teste grátis",
@@ -168,7 +178,7 @@ fun BillingRenewalSection(
             color = MaterialTheme.colorScheme.onBackground
         )
 
-        // Hero Card: 200 MT / 30 dias / Teste gratuito de 5 dias
+        // Hero Card: selected plan / Teste gratuito de 5 dias
         SubscriptionCard(
             badgeText = badgeText,
             badgeColor = badgeColor,
@@ -177,8 +187,8 @@ fun BillingRenewalSection(
             progressFraction = progressFraction,
             progressColor = progressColor,
             isCoGuardian = isCoGuardian,
-            priceLabel = "$BILLING_AMOUNT_MZN MT",
-            periodLabel = "$BILLING_DURATION_DAYS dias",
+            priceLabel = "${selectedPlan.amountMzn} MT",
+            periodLabel = "${selectedPlan.durationDays} dias",
             trialSummary = "Teste gratuito de 5 dias"
         )
 
@@ -200,7 +210,7 @@ fun BillingRenewalSection(
             )
             CompactBillingStat(
                 icon = Icons.Rounded.AccountBalanceWallet,
-                label = "Pago 30d",
+                label = if (isPaidActive) "Pago ${activePlanDays}d" else "Pago",
                 value = when {
                     subscription == null -> "Não"
                     isPaidActive -> "${paidDaysLeft}d"
@@ -257,7 +267,7 @@ fun BillingRenewalSection(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "$BILLING_AMOUNT_MZN MT · +$BILLING_DURATION_DAYS dias · individual",
+                                text = "${selectedPlan.amountMzn} MT · +${selectedPlan.durationDays} dias · individual",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -280,6 +290,18 @@ fun BillingRenewalSection(
                         leadingDot = true
                     )
                 }
+
+                Text(
+                    text = "Escolha o pacote",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+
+                BillingPlanSelector(
+                    plans = BILLING_PLANS,
+                    selectedPlanId = selectedPlan.planId,
+                    onSelectPlan = { selectedPlanId = it.planId }
+                )
 
                 PaymentMethodSelector(
                     selectedMethod = selectedMethod,
@@ -368,14 +390,14 @@ fun BillingRenewalSection(
                     text = when {
                         isBusy -> "A processar..."
                         !isEligibleForCheckout -> "Indisponível"
-                        isServerLive && BILLING_CHECKOUT_ENABLED -> "Pagar $BILLING_AMOUNT_MZN MT"
+                        isServerLive && BILLING_CHECKOUT_ENABLED -> "Pagar ${selectedPlan.amountMzn} MT"
                         else -> "A verificar servidor..."
                     },
                     icon = if (isEligibleForCheckout && isServerLive) Icons.Rounded.Lock else Icons.Rounded.Info,
                     enabled = canInitiateCheckout,
                     isLoading = isBusy,
                     containerColor = ElectricBlue,
-                    onClick = { onStartCheckout?.invoke(selectedMethod, phoneDigits) },
+                    onClick = { onStartCheckout?.invoke(selectedMethod, phoneDigits, selectedPlan.planId) },
                     modifier = Modifier.testTag("billing_renew_button")
                 )
 
@@ -488,7 +510,7 @@ fun BillingRenewalSection(
                                 }
                                 Column {
                                     Text(
-                                        text = "${order.amountMzn} MT · ${providerEnum.labelPt}",
+                                        text = "${order.amountMzn} MT · ${order.durationDays}d · ${providerEnum.labelPt}",
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.SemiBold
                                     )
@@ -537,6 +559,70 @@ private data class QuadState(
     val progress: Float,
     val color: Color
 )
+
+@Composable
+private fun BillingPlanSelector(
+    plans: List<BillingPlanOption>,
+    selectedPlanId: String,
+    onSelectPlan: (BillingPlanOption) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        plans.forEach { plan ->
+            val selected = plan.planId == selectedPlanId
+            val bgColor = if (selected) {
+                ElectricBlue.copy(alpha = 0.12f)
+            } else {
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+            }
+            val borderColor = if (selected) {
+                ElectricBlue
+            } else {
+                MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
+            }
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = bgColor,
+                border = BorderStroke(if (selected) 1.5.dp else 1.dp, borderColor),
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable { onSelectPlan(plan) }
+                    .testTag("billing_plan_${plan.durationDays}d")
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = "${plan.durationDays} dias",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = if (selected) ElectricBlue else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = "${plan.amountMzn} MT",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = if (selected) ElectricBlue else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = plan.badge ?: plan.labelPt,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (plan.badge != null) SafeEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = if (plan.badge != null) FontWeight.SemiBold else FontWeight.Normal,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
 
 @Composable
 private fun CompactBillingStat(

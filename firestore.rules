@@ -13,16 +13,22 @@ service cloud.firestore {
       return 'ts8JSeZT1XTvpFOHR6AO1snq3BC3';
     }
 
-    function billingPlanId() {
-      return 'individual_200mzn_30d';
+    function billingPeriodMsFor(days) {
+      return days == 7 ? 604800000 :       // 7 days * 86,400,000 ms
+             days == 30 ? 2592000000 :     // 30 days * 86,400,000 ms
+             days == 90 ? 7776000000 :     // 90 days * 86,400,000 ms
+             0;
     }
 
-    function billingAmountMzn() {
-      return 200;
-    }
-
-    function billingPeriodMs() {
-      return 2592000000; // 30 days * 86,400,000 ms
+    function isValidBillingPlan(planId, amountMzn, currency, durationDays) {
+      return currency == 'MZN' &&
+        amountMzn is int &&
+        durationDays is int &&
+        (
+          (planId == 'individual_70mzn_7d' && amountMzn == 70 && durationDays == 7) ||
+          (planId == 'individual_200mzn_30d' && amountMzn == 200 && durationDays == 30) ||
+          (planId == 'individual_500mzn_90d' && amountMzn == 500 && durationDays == 90)
+        );
     }
 
     function isBillingService() {
@@ -366,10 +372,7 @@ service cloud.firestore {
 
     function isValidBillingSubscription(data) {
       return isValidId(data.userId) &&
-        data.planId == billingPlanId() &&
-        data.amountMzn is int && data.amountMzn == billingAmountMzn() &&
-        data.currency == 'MZN' &&
-        data.durationDays is int && data.durationDays == 30 &&
+        isValidBillingPlan(data.planId, data.amountMzn, data.currency, data.durationDays) &&
         data.status in ['PENDING', 'ACTIVE', 'EXPIRED', 'CANCELLED'] &&
         data.currentPeriodStartMs is int && data.currentPeriodStartMs >= 0 &&
         data.paidUntilMs is int && data.paidUntilMs >= data.currentPeriodStartMs &&
@@ -383,10 +386,7 @@ service cloud.firestore {
     function isValidBillingOrder(data) {
       return isValidId(data.orderId) &&
         isValidId(data.userId) &&
-        data.planId == billingPlanId() &&
-        data.amountMzn is int && data.amountMzn == billingAmountMzn() &&
-        data.currency == 'MZN' &&
-        data.durationDays is int && data.durationDays == 30 &&
+        isValidBillingPlan(data.planId, data.amountMzn, data.currency, data.durationDays) &&
         data.status in ['PENDING', 'PAID', 'FAILED', 'CANCELLED', 'REFUNDED'] &&
         data.provider in ['NONE', 'MPESA', 'EMOLA', 'MKESH', 'BANK', 'OTHER'] &&
         (!('externalReference' in data) || data.externalReference == null || (data.externalReference is string && data.externalReference.size() <= 128)) &&
@@ -400,7 +400,7 @@ service cloud.firestore {
           (
             ('periodStartMs' in data) && data.periodStartMs is int &&
             ('periodEndMs' in data) && data.periodEndMs is int &&
-            data.periodEndMs == data.periodStartMs + billingPeriodMs()
+            data.periodEndMs == data.periodStartMs + billingPeriodMsFor(data.durationDays)
           )
         ) &&
         (!('failureReason' in data) || data.failureReason == null || (data.failureReason is string && data.failureReason.size() <= 240)) &&
@@ -856,14 +856,15 @@ service cloud.firestore {
       allow delete: if isSignedIn() && code.matches('^[A-Z0-9]{6}$') && existing().ownerId == request.auth.uid;
     }
 
-    // ---- Billing Subscriptions (Individual 200 MZN / 30 days, isolated from free trial & manual admin activation) ----
+    // ---- Billing Subscriptions (Individual 70 MZN / 7d, 200 MZN / 30d, 500 MZN / 90d, isolated from free trial & manual admin activation) ----
     match /billingSubscriptions/{userId} {
       // Billing service, verified Google admin, or owning Google client can read single doc.
       // Clients cannot list other customers' subscriptions.
       allow get: if (isBillingService() || isAdmin() || isOwner(userId)) && isValidId(userId);
       allow list: if isBillingService() || isAdmin();
 
-      // Strictly restricted to the dedicated billing technical UID and individual_200mzn_30d (200 MZN / 30 days).
+      // Strictly restricted to the dedicated billing technical UID and the 3 allowed plans
+      // (individual_70mzn_7d, individual_200mzn_30d, individual_500mzn_90d).
       allow create: if isBillingService() && isValidId(userId) &&
         incoming().userId == userId &&
         incoming().keys().hasAll([
@@ -880,33 +881,31 @@ service cloud.firestore {
         isValidBillingSubscription(incoming()) &&
         (
           (incoming().status == 'PENDING' && incoming().paidUntilMs == incoming().currentPeriodStartMs) ||
-          (incoming().status == 'ACTIVE' && incoming().paidUntilMs == incoming().currentPeriodStartMs + billingPeriodMs())
+          (incoming().status == 'ACTIVE' && incoming().paidUntilMs == incoming().currentPeriodStartMs + billingPeriodMsFor(incoming().durationDays))
         );
 
       allow update: if isBillingService() && isValidId(userId) &&
         isValidBillingSubscription(incoming()) &&
         incoming().userId == existing().userId &&
-        incoming().planId == existing().planId &&
-        incoming().amountMzn == existing().amountMzn &&
         incoming().currency == existing().currency &&
-        incoming().durationDays == existing().durationDays &&
         incoming().createdAt == existing().createdAt &&
         validTimestamp(incoming().updatedAt) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'status', 'currentPeriodStartMs', 'paidUntilMs', 'lastOrderId',
-          'paymentMethod', 'notes', 'cancelledAtMs', 'updatedByUid', 'updatedAt'
+          'planId', 'amountMzn', 'durationDays', 'status', 'currentPeriodStartMs',
+          'paidUntilMs', 'lastOrderId', 'paymentMethod', 'notes', 'cancelledAtMs',
+          'updatedByUid', 'updatedAt'
         ]) &&
         (
           incoming().paidUntilMs == existing().paidUntilMs ||
-          (incoming().status == 'ACTIVE' && incoming().paidUntilMs == incoming().currentPeriodStartMs + billingPeriodMs()) ||
-          (incoming().status == 'ACTIVE' && existing().status == 'ACTIVE' && incoming().paidUntilMs == existing().paidUntilMs + billingPeriodMs())
+          (incoming().status == 'ACTIVE' && incoming().paidUntilMs == incoming().currentPeriodStartMs + billingPeriodMsFor(incoming().durationDays)) ||
+          (incoming().status == 'ACTIVE' && existing().status == 'ACTIVE' && incoming().paidUntilMs == existing().paidUntilMs + billingPeriodMsFor(incoming().durationDays))
         );
 
       // Financial validity records are never deleted.
       allow delete: if false;
     }
 
-    // ---- Billing Orders (Individual 200 MZN / 30 days payment records) ----
+    // ---- Billing Orders (Individual 70 MZN / 7d, 200 MZN / 30d, 500 MZN / 90d payment records) ----
     match /billingOrders/{orderId} {
       // Billing service, verified Google admin, or owning Google client can read own records only.
       // list rule avoids get()/exists() so client queries with where('userId', '==', uid) succeed.

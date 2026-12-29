@@ -32,6 +32,7 @@ data class LocalPrefsState(
     val pendingBillingIdempotencyKey: String? = null,
     val pendingBillingProvider: String? = null,
     val pendingBillingPhone: String? = null,
+    val pendingBillingPlanId: String? = null,
     val pendingBillingOrderId: String? = null,
     val pendingBillingCreatedAtMs: Long = 0L,
     val readThreadWatermarks: Map<String, Long> = emptyMap(),
@@ -56,6 +57,7 @@ class AppPreferences(private val context: Context) {
         val PENDING_BILLING_IDEMPOTENCY_KEY = stringPreferencesKey("pending_billing_idempotency_key")
         val PENDING_BILLING_PROVIDER = stringPreferencesKey("pending_billing_provider")
         val PENDING_BILLING_PHONE = stringPreferencesKey("pending_billing_phone")
+        val PENDING_BILLING_PLAN_ID = stringPreferencesKey("pending_billing_plan_id")
         val PENDING_BILLING_ORDER_ID = stringPreferencesKey("pending_billing_order_id")
         val PENDING_BILLING_CREATED_AT_MS = longPreferencesKey("pending_billing_created_at_ms")
         val READ_THREAD_WATERMARKS_JSON = stringPreferencesKey("read_thread_watermarks_json")
@@ -79,6 +81,7 @@ class AppPreferences(private val context: Context) {
             pendingBillingIdempotencyKey = prefs[Keys.PENDING_BILLING_IDEMPOTENCY_KEY],
             pendingBillingProvider = prefs[Keys.PENDING_BILLING_PROVIDER],
             pendingBillingPhone = prefs[Keys.PENDING_BILLING_PHONE],
+            pendingBillingPlanId = prefs[Keys.PENDING_BILLING_PLAN_ID],
             pendingBillingOrderId = prefs[Keys.PENDING_BILLING_ORDER_ID],
             pendingBillingCreatedAtMs = prefs[Keys.PENDING_BILLING_CREATED_AT_MS] ?: 0L,
             readThreadWatermarks = parseWatermarksJson(prefs[Keys.READ_THREAD_WATERMARKS_JSON]),
@@ -150,15 +153,20 @@ class AppPreferences(private val context: Context) {
      * Persists and reuses the same UUID idempotency key for a pending billing attempt
      * (prevents duplicate charges across retries, rotations, or process restarts).
      */
-    suspend fun getOrCreateBillingIdempotencyKey(provider: String, phoneDigits: String): String {
+    suspend fun getOrCreateBillingIdempotencyKey(
+        provider: String,
+        phoneDigits: String,
+        planId: String = "individual_200mzn_30d"
+    ): String {
         var resolvedKey = ""
         context.dataStore.edit { prefs ->
             val existingKey = prefs[Keys.PENDING_BILLING_IDEMPOTENCY_KEY]
             val existingProvider = prefs[Keys.PENDING_BILLING_PROVIDER]
             val existingPhone = prefs[Keys.PENDING_BILLING_PHONE]
+            val existingPlan = prefs[Keys.PENDING_BILLING_PLAN_ID]
             val hasPendingOrder = !prefs[Keys.PENDING_BILLING_ORDER_ID].isNullOrBlank()
             if (!existingKey.isNullOrBlank() &&
-                (hasPendingOrder || (existingProvider == provider && existingPhone == phoneDigits))
+                (hasPendingOrder || (existingProvider == provider && existingPhone == phoneDigits && existingPlan == planId))
             ) {
                 resolvedKey = existingKey
             } else {
@@ -166,6 +174,7 @@ class AppPreferences(private val context: Context) {
                 prefs[Keys.PENDING_BILLING_IDEMPOTENCY_KEY] = fresh
                 prefs[Keys.PENDING_BILLING_PROVIDER] = provider
                 prefs[Keys.PENDING_BILLING_PHONE] = phoneDigits
+                prefs[Keys.PENDING_BILLING_PLAN_ID] = planId
                 prefs.remove(Keys.PENDING_BILLING_ORDER_ID)
                 prefs[Keys.PENDING_BILLING_CREATED_AT_MS] = System.currentTimeMillis()
                 resolvedKey = fresh
@@ -185,6 +194,7 @@ class AppPreferences(private val context: Context) {
             it.remove(Keys.PENDING_BILLING_IDEMPOTENCY_KEY)
             it.remove(Keys.PENDING_BILLING_PROVIDER)
             it.remove(Keys.PENDING_BILLING_PHONE)
+            it.remove(Keys.PENDING_BILLING_PLAN_ID)
             it.remove(Keys.PENDING_BILLING_ORDER_ID)
             it.remove(Keys.PENDING_BILLING_CREATED_AT_MS)
         }

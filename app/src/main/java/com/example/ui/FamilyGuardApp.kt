@@ -1118,8 +1118,8 @@ private fun AuthenticatedShell(
                                     onCheckBillingServerStatus = {
                                         viewModel.checkBillingServerStatus()
                                     },
-                                    onStartBillingCheckout = { method, phone ->
-                                        viewModel.startBillingCheckout(method, phone)
+                                    onStartBillingCheckout = { method, phone, planId ->
+                                        viewModel.startBillingCheckout(method, phone, planId)
                                     },
                                     onRefreshBillingStatus = {
                                         viewModel.refreshBillingStatusFromWorker()

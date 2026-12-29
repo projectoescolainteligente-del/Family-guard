@@ -563,7 +563,11 @@ class FamilyGuardViewModel(
         }
     }
 
-    fun startBillingCheckout(provider: BillingPaymentMethod, phoneDigits: String) {
+    fun startBillingCheckout(
+        provider: BillingPaymentMethod,
+        phoneDigits: String,
+        planId: String = BILLING_PLAN_ID
+    ) {
         viewModelScope.launch {
             val profile = userProfile.value
             val localRole = UserRole.fromRaw(prefs.value.selectedRole)
@@ -586,8 +590,8 @@ class FamilyGuardViewModel(
                 showMessage("Pagamentos indisponíveis.", isError = true)
                 return@launch
             }
-            val idempotencyKey = preferences.getOrCreateBillingIdempotencyKey(provider.name, phoneDigits)
-            val result = billingApiClient.createCheckout(provider, phoneDigits, idempotencyKey)
+            val idempotencyKey = preferences.getOrCreateBillingIdempotencyKey(provider.name, phoneDigits, planId)
+            val result = billingApiClient.createCheckout(provider, phoneDigits, idempotencyKey, planId)
             _isBusy.value = false
             when (result) {
                 is BillingApiResult.Disabled -> showMessage(result.message)
@@ -604,7 +608,7 @@ class FamilyGuardViewModel(
                         )
                     } else if (statusEnum == BillingOrderStatus.PAID) {
                         preferences.clearPendingBillingAttempt()
-                        showMessage("Pago (#$shortRef). +30 dias activos!")
+                        showMessage("Pago (#$shortRef). +${result.data.durationDays} dias activos!")
                     } else {
                         preferences.clearPendingBillingAttempt()
                         showMessage("Pedido #$shortRef: ${statusEnum.labelPt}.", isError = true)

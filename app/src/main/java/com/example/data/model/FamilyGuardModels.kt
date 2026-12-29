@@ -16,6 +16,40 @@ const val BILLING_CURRENCY = "MZN"
 const val BILLING_DURATION_DAYS = 30
 const val BILLING_DURATION_MS = 30L * 24L * 60L * 60L * 1000L // 2_592_000_000 ms
 
+data class BillingPlanOption(
+    val planId: String,
+    val amountMzn: Int,
+    val durationDays: Int,
+    val labelPt: String,
+    val badge: String? = null
+)
+
+val BILLING_PLANS: List<BillingPlanOption> = listOf(
+    BillingPlanOption(
+        planId = "individual_70mzn_7d",
+        amountMzn = 70,
+        durationDays = 7,
+        labelPt = "Semanal"
+    ),
+    BillingPlanOption(
+        planId = BILLING_PLAN_ID,
+        amountMzn = BILLING_AMOUNT_MZN,
+        durationDays = BILLING_DURATION_DAYS,
+        labelPt = "Mensal",
+        badge = "Popular"
+    ),
+    BillingPlanOption(
+        planId = "individual_500mzn_90d",
+        amountMzn = 500,
+        durationDays = 90,
+        labelPt = "Trimestral",
+        badge = "Poupe 100 MT"
+    )
+)
+
+fun findBillingPlan(planId: String?): BillingPlanOption? =
+    BILLING_PLANS.firstOrNull { it.planId == planId }
+
 enum class BillingSubscriptionStatus(val labelPt: String) {
     PENDING("Pendente"),
     ACTIVE("Activa"),
